@@ -158,6 +158,16 @@ describe('claim task', () => {
     expect(nonces[0]).toBe(nonces[1])
   })
 
+  test('retries a faucet outage after its short wait, not after the full interval', async () => {
+    const h = harness({ tasks: JSON.stringify([{ id: 'claim', type: 'claim', everyMinutes: 60, claimBelowFlop: 10 }]), net: { claim: { status: 503, body: { reason: 'indexer_unavailable' } } } })
+    expect(await h.runner.tick()).toHaveLength(1)
+    h.advance(30_000)
+    expect(await h.runner.tick()).toHaveLength(0)
+    h.advance(31_000)
+    expect(await h.runner.tick()).toHaveLength(1)
+    expect(h.calls.filter((c) => c.url.endsWith('/agent-claims'))).toHaveLength(2)
+  })
+
   test('a network failure keeps the nonce for the retry', async () => {
     const h = harness({ tasks: claimOnly, net: { claim: { status: 0, throws: true } } })
     const [r] = await h.runner.tick()

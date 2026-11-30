@@ -97,7 +97,10 @@ export class Runner {
     for (const task of this.config.tasks) {
       const st = (this.state.tasks[task.id] ??= { runs: 0 })
       const now = this.deps.now()
-      const due = force || st.lastRunAt === undefined || now - st.lastRunAt >= task.everyMinutes * 60_000
+      // A claim that hit a faucet outage (5xx) or a network error keeps its nonce and is retried as soon as its short
+      // wait is over, instead of waiting for the full interval.
+      const retryDue = task.type === 'claim' && !!st.pendingNonce && st.nextClaimAt !== undefined && now >= st.nextClaimAt
+      const due = force || retryDue || st.lastRunAt === undefined || now - st.lastRunAt >= task.everyMinutes * 60_000
       if (!due) continue
       let outcome: { ok: boolean; level: Level; message: string }
       try {
