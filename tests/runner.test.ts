@@ -57,6 +57,7 @@ describe('config', () => {
     expect(c.secret).toBeUndefined()
     expect(c.errors.join(' ')).not.toContain('short')
     expect(loadConfig({ CRON_SECRET: 'x'.repeat(20) }).secret).toBe('x'.repeat(20))
+    expect(loadConfig({ RUNNER_SECRET: `${'y'.repeat(20)}\n` }).secret).toBe('y'.repeat(20))
   })
 })
 

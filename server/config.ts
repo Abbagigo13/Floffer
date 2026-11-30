@@ -78,12 +78,13 @@ export type Env = Record<string, string | undefined>
 
 export function loadConfig(env: Env): RunnerConfig {
   const { tasks, errors } = parseTasks(env.RUNNER_TASKS)
-  const secret = env.RUNNER_SECRET || env.CRON_SECRET
+  // Pasted values often carry a trailing newline; trim so the check below matches what a scheduler sends.
+  const secret = (env.RUNNER_SECRET || env.CRON_SECRET)?.trim()
   if (secret && secret.length < MIN_SECRET) errors.push(`The runner secret must be at least ${MIN_SECRET} characters`)
   return {
     mnemonic: env.RUNNER_MNEMONIC?.trim() || undefined,
     secret: secret && secret.length >= MIN_SECRET ? secret : undefined,
-    webhookToken: env.AGENT_WEBHOOK_TOKEN || undefined,
+    webhookToken: env.AGENT_WEBHOOK_TOKEN?.trim() || undefined,
     tasks,
     errors,
   }
