@@ -1,0 +1,19 @@
+# Render Blueprint: the runner backend on the free web service plan.
+# Secrets are never stored in this file. Render asks you for them when you create the service.
+services:
+  - type: web
+    name: flop-agent-runner
+    runtime: docker
+    plan: free
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: RUNNER_MNEMONIC
+        sync: false
+      - key: RUNNER_SECRET
+        sync: false
+      - key: RUNNER_TASKS
+        sync: false
+      - key: AGENT_WEBHOOK_TOKEN
+        sync: false

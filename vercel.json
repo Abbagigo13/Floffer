@@ -1,0 +1,5 @@
+{
+  "rewrites": [{ "source": "/((?!api/).*)", "destination": "/index.html" }],
+  "crons": [{ "path": "/api/tick", "schedule": "0 6 * * *" }],
+  "functions": { "api/*.ts": { "maxDuration": 30 } }
+}

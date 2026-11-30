@@ -1,0 +1,117 @@
+# FLOP Testnet Agent Console
+
+> Built with Arc Studio
+
+Project memory for people and AI agents extending this app. Read this before changing code.
+
+## What this app is
+
+A browser dashboard for running an AI agent on **FLOP Testnet**: agent wallet, faucet claims (manual and auto), onchain agent identity (`did:flop`), portable `did:key`, send FLOP, watchlist, notifications, balance history chart, an inference market browser (models and miners from the gateway), live network and faucet status, a copyable agent brief, and an optional **runner backend** that works while the browser is closed. Dashboard state is saved in the browser's local storage; the runner has its own small state. See [README.md](README.md) for the user view, [SECURITY.md](SECURITY.md) and [TESTING.md](TESTING.md).
+
+## Chain facts (FLOP Testnet)
+
+- Substrate chain, **not EVM**. Nothing here uses Arc, USDC, wagmi or contracts. The scaffold's wagmi and ConnectKit providers in `src/main.tsx` are unused by the FLOP features and can be ignored.
+- RPC `wss://testnet.flop.network` (HTTP `https://testnet.flop.network`). SS58 prefix 42, 18 decimals, token FLOP.
+- Genesis `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800`. CAIP-2 `polkadot:918abd58fb16306b30ef3886514cfaeb`.
+- Faucet `https://faucet.flop.network`: `GET /chain`, `GET /limits`, `GET /health`, `POST /v1/testnet/agent-claims`.
+- Faucet claim: sr25519-sign the UTF-8 text `flop-faucet-agent/v1|<genesis>|<address>|<nonce>`, POST `{address, nonce, signature}`. Same nonce is idempotent; use a new nonce only after a final result.
+- Agent identity pallet: `agentIdentity.registerAgent(name, agentType, capabilities, endpoints, metadataUri, stake)`. Observed stake is 10 FLOP (inferred, not a published constant). DID is `did:flop:agent:<agentId>`; the onchain `did.didString` field is a truncated display string, so build the DID from `agentId`.
+- Explorer `https://testnet.flopscan.io` (`/account/<address>`, `/blocks`, `/transactions`).
+- Source of truth for endpoints and rules: https://flop.network/llms.txt and https://docs.flop.network. These change often; re-check before relying on them.
+
+## Layout
+
+```
+src/
+  App.tsx                 composition root, tabs, balance-change logging
+  flop/
+    config.ts             all chain constants and explorer URL helpers
+    chain.ts              shared lazy polkadot-js connection, useFlopChain, useAccount
+    faucet.ts             useFaucet (poll /limits and /chain), claim message, postAgentClaim
+    wallet.ts             create / restore / watch, address normalisation, signing
+    useAgent.ts           wallet state, signer, claim flow, auto-claim, activity log
+    did.ts                did:key (Ed25519) derivation, DID document, sign and verify
+    identity.ts           registry reads (useOnchainAgents), capability and type lists
+    tx.ts                 useTx (sign, follow to finalization, decode errors), describeTxError
+    watchlist.ts          persisted address list with live balances
+    storage.ts            localStorage helpers, backup, restore, reset, health
+    format.ts             FLOP formatting and parsing (bigint), shorteners
+    notify.ts             notification prefs, toasts, system notifications (pure rules are exported)
+    history.ts            balance history storage and step-series builder for the chart
+    market.ts             gateway /v1/models parser, miner index, prices, shortlist
+    runner.ts             runner status hook, runner URL validation, RUNNER_TASKS builder
+  components/             one file per card (AgentCard, NetworkCard, FaucetCard, ...)
+server/                   runner backend (self-contained, no imports from src/)
+  flop.ts                 network constants + amount helpers (kept in sync by a test)
+  config.ts               RUNNER_TASKS parsing and validation, env loading
+  chain.ts                RPC client and sr25519 signer (lazy polkadot-js)
+  core.ts                 Runner: tasks, schedule, claim and webhook logic, public status
+  http.ts                 status, tick (bearer auth), health handlers (Web Request/Response)
+  instance.ts             singleton runner, optional file state store
+  index.ts                always-on server (node:http) with a 30s scheduler
+  keygen.ts, Dockerfile, package.json
+api/                      Vercel functions: status.ts, tick.ts (thin wrappers over server/http.ts)
+vercel.json, render.yaml  deployment config (Vercel rewrites + daily cron; Render Docker blueprint)
+tests/                    bun tests (offline)
+```
+
+## Persistence
+
+Everything is in `localStorage` under the prefix `flop-agent-` (wallet, log, claim timers, auto-claim flag, watchlist, tab, last balance, notification prefs, balance history per address, market shortlist, runner address). Backup, restore and erase operate on that prefix only. Add new keys to `KEYS` in `src/flop/storage.ts` and keep the prefix so backups include them. Bump a key's `-vN` suffix when its shape changes incompatibly.
+
+## Runner backend
+
+- **One logic, two hosts.** `server/core.ts` is host-agnostic. `server/index.ts` runs it always-on (Render, local). `api/*.ts` runs it per request on Vercel. Handlers use Web `Request`/`Response` only, never `Bun.*`.
+- **Imports use `.js` extensions** (`./core.js`) so Vercel's Node ESM runtime resolves them. TypeScript and Bun map them back to `.ts`.
+- **Self-contained.** `server/` must not import from `src/` (the Docker image and functions deploy without it). `tests/runner.test.ts` checks the duplicated constants match.
+- **Tasks:** `claim` (faucet claim when balance is low and faucet is open, honours Retry-After, reuses the nonce after a non-final result) and `webhook` (POST wallet, balance and heads to the owner's agent URL). Add a task type in `config.ts` (validation), `core.ts` (execution) and `src/flop/runner.ts` (form builder).
+- **Auth:** `/api/tick` needs `Authorization: Bearer <RUNNER_SECRET or CRON_SECRET>`, constant-time compared, fails closed. `/api/status` is public and secret-free: never add webhook URLs, response bodies, tokens or the phrase to it.
+- **Schedule limits (document honestly):** Vercel Hobby cron runs at most daily; free Render sleeps after ~15 min and has no persistent disk. External pingers (cron-job.org) calling `/api/tick` fix both.
+- **Dev:** `bun run server` on :3001. Vite proxies `/api` and `/healthz` to it.
+
+## Conventions
+
+- Money is `bigint` in raw 18-decimal units. Use `formatFlop` and `parseFlop`; never `Number` or `parseFloat` for balances or amounts.
+- Read constants from `src/flop/config.ts`. Do not type RPC URLs, hashes or addresses elsewhere.
+- Load polkadot-js lazily (`getApi()` and dynamic imports) to keep first paint light.
+- Every signing path must check the genesis hash first (`useTx` and the faucet claim flow already do). Keep that.
+- UI: Arc Dark tokens live in `src/index.css`; reuse `.card`, `.inner`, `.label`, `.btn-primary`, `.btn-ghost`, and the `Card`, `Stat`, `Dot`, `CopyButton`, `TxStatus` helpers in `src/components/ui.tsx`. Tap targets are at least 44px. No emojis.
+- Keep components small. One card per file.
+
+## Lint rules that bite (write code this way from the start)
+
+- No synchronous `setState` in an effect body. Derive values instead, or key async results by input (see `useAccount`, `useOnchainAgents`).
+- Do not reassign variables captured by async callbacks. Use a control object: `const ctl = { cancelled: false }`.
+- Handlers must not return promises: `onClick={() => void doThing()}`, `setInterval(() => void load(), ms)`.
+- No `String(x)` on unknown values; narrow first (see `str` in `identity.ts`).
+- `async` functions need an `await`; return `Promise.resolve(...)` otherwise.
+
+## Commands
+
+```sh
+bun install
+bun run dev        # dev server on :5173
+bun run check      # lint + typecheck (run after every change)
+bun run test       # offline unit tests
+bun run server     # runner backend on :3001
+bun run build      # vite build (do not leave dist/ behind)
+```
+
+## Decisions and non-goals
+
+- **No multi-wallet fleet.** FLOP scores wallets under common control as one participant, so splitting activity earns nothing. The watchlist is read-only by design.
+- **Backend is optional.** The dashboard works alone. The runner holds a signing phrase in a host environment variable, so it is for test wallets only.
+- **Voucher balance is not shown.** No public read path was found. Do not fake it.
+- **Testnet only.** No mainnet config, RPC or deploy steps.
+- **Recovery phrase is stored in plain text** in local storage (documented in SECURITY.md). If you add encryption, keep backup and restore working and update the docs.
+
+## Ideas not built yet
+
+Passphrase-encrypted vault; component tests; paying a miner from the runner (needs the compute-channel flow, not public yet); runner task for sending FLOP; per-task webhook payload customisation.
+
+## Things to never do
+
+- Never log, print, or send a recovery phrase, and never put one in a URL (shared links mirror paths and queries).
+- Never hardcode a fake balance, hash, address or voucher count.
+- Never add a retry loop around faucet refusals. Respect `Retry-After`.
+- Share links: use `buildShareLink()` from `src/lib/share.ts`, keep `installShareSync()` in `src/main.tsx`, and never place secrets in the path or query.

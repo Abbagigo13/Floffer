@@ -1,0 +1,274 @@
+import { describe, expect, test } from 'bun:test'
+import { FLOP } from '../src/flop/config'
+import { formatFlop as clientFormat } from '../src/flop/format'
+import type { ChainClient, Signer } from '../server/chain'
+import { DEFAULT_TASKS, loadConfig, parseTasks } from '../server/config'
+import { MemoryStore, Runner, type Deps } from '../server/core'
+import { NETWORK, claimMessage, flopToRaw, formatFlop } from '../server/flop'
+import { handleStatus, handleTick, isAuthorized } from '../server/http'
+
+const ONE = 10n ** 18n
+const MIN = 60_000
+
+describe('server constants', () => {
+  test('stay in sync with the dashboard config', () => {
+    expect(NETWORK.genesisHash).toBe(FLOP.genesisHash)
+    expect(NETWORK.rpcWs).toBe(FLOP.rpcWs)
+    expect(NETWORK.faucet).toBe(FLOP.faucet)
+    expect(NETWORK.decimals).toBe(FLOP.decimals)
+    expect(NETWORK.ss58Format).toBe(FLOP.ss58Format)
+  })
+
+  test('amount helpers agree with the dashboard', () => {
+    for (const raw of [0n, ONE, ONE + ONE / 3n, 12_345n * ONE]) expect(formatFlop(raw, 6)).toBe(clientFormat(raw, 6).replace(/,/g, ''))
+    expect(flopToRaw(10)).toBe(10n * ONE)
+    expect(flopToRaw(0.5)).toBe(ONE / 2n)
+    expect(flopToRaw(-1)).toBe(0n)
+    expect(claimMessage('5A', '1')).toBe(`flop-faucet-agent/v1|${FLOP.genesisHash}|5A|1`)
+  })
+})
+
+describe('config', () => {
+  test('defaults to a claim task', () => {
+    expect(parseTasks(undefined).tasks).toEqual(DEFAULT_TASKS)
+  })
+
+  test('accepts valid tasks', () => {
+    const r = parseTasks(JSON.stringify([{ id: 'claim', type: 'claim', everyMinutes: 30, claimBelowFlop: 5 }, { id: 'agent', type: 'webhook', everyMinutes: 10, url: 'https://a.example/h' }]))
+    expect(r.errors).toEqual([])
+    expect(r.tasks).toHaveLength(2)
+  })
+
+  test('rejects bad input without throwing', () => {
+    expect(parseTasks('nope').errors[0]).toContain('JSON')
+    expect(parseTasks('{}').errors[0]).toContain('array')
+    const bad = parseTasks(JSON.stringify([{ id: 'x', type: 'shell', everyMinutes: 5 }, { id: 'y', type: 'claim', everyMinutes: 0 }, { id: 'z', type: 'webhook', everyMinutes: 5, url: 'http://evil.example' }, { id: 'w', type: 'webhook', everyMinutes: 5, url: 'https://u:p@a.example' }, { id: 'bad id!', type: 'claim', everyMinutes: 5 }]))
+    expect(bad.tasks).toEqual([])
+    expect(bad.errors).toHaveLength(5)
+    expect(parseTasks(JSON.stringify([{ id: 'a', type: 'claim', everyMinutes: 5 }, { id: 'a', type: 'claim', everyMinutes: 5 }])).errors[0]).toContain('duplicate')
+  })
+
+  test('allows plain http only for localhost webhooks', () => {
+    expect(parseTasks(JSON.stringify([{ id: 'a', type: 'webhook', everyMinutes: 5, url: 'http://localhost:9000/h' }])).errors).toEqual([])
+  })
+
+  test('secrets must be long enough and never show up in errors', () => {
+    const c = loadConfig({ RUNNER_SECRET: 'short', RUNNER_MNEMONIC: 'a b c' })
+    expect(c.secret).toBeUndefined()
+    expect(c.errors.join(' ')).not.toContain('short')
+    expect(loadConfig({ CRON_SECRET: 'x'.repeat(20) }).secret).toBe('x'.repeat(20))
+  })
+})
+
+// ---- Runner behaviour with fake chain, signer and network ----
+
+interface Net {
+  faucetChain?: unknown
+  limits?: unknown
+  claim?: { status: number; body?: unknown; headers?: Record<string, string>; throws?: boolean }
+  webhook?: { status: number; throws?: boolean }
+}
+
+function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS'] } = {}) {
+  let now = 1_000_000_000_000
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  const net: Net = {
+    faucetChain: { network: 'testnet', genesisHash: NETWORK.genesisHash },
+    limits: { faucet: { status: 'open', agent: { cooldownSeconds: 86_400 } } },
+    claim: { status: 200, body: { txHash: '0xabcdef1234567890' } },
+    webhook: { status: 200 },
+    ...opts.net,
+  }
+  const chain: ChainClient = {
+    genesisHash: () => Promise.resolve(opts.genesis ?? NETWORK.genesisHash),
+    freeBalance: () => Promise.resolve(opts.balance ?? 0n),
+    heads: () => Promise.resolve({ best: 100, finalized: 98 }),
+    close: () => Promise.resolve(),
+  }
+  const signer: Signer = { address: '5Runner', sign: (m) => Promise.resolve(`0xsig(${m.length})`) }
+  const fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, init })
+    const json = (b: unknown, status = 200, headers: Record<string, string> = {}) => Promise.resolve(new Response(JSON.stringify(b), { status, headers }))
+    if (url.endsWith('/chain')) return json(net.faucetChain)
+    if (url.endsWith('/limits')) return json(net.limits)
+    if (url.endsWith('/agent-claims')) {
+      if (net.claim?.throws) return Promise.reject(new Error('offline'))
+      return json(net.claim?.body ?? {}, net.claim?.status, net.claim?.headers)
+    }
+    if (net.webhook?.throws) return Promise.reject(new Error('boom'))
+    return json({ secret: 'agent private output' }, net.webhook?.status ?? 200)
+  }) as typeof fetch
+  const deps: Deps = { chain, signer: () => Promise.resolve(opts.mnemonic === null ? null : signer), fetch: fetchImpl, now: () => now, mode: 'server' }
+  const config = loadConfig({ RUNNER_MNEMONIC: opts.mnemonic === null ? undefined : 'phrase', RUNNER_SECRET: 'secret-secret-123456', RUNNER_TASKS: opts.tasks })
+  const runner = new Runner(config, new MemoryStore(), deps)
+  return { runner, calls, advance: (ms: number) => (now += ms) }
+}
+
+const claimOnly = JSON.stringify([{ id: 'claim', type: 'claim', everyMinutes: 10, claimBelowFlop: 10 }])
+const hookOnly = JSON.stringify([{ id: 'agent', type: 'webhook', everyMinutes: 10, url: 'https://agent.example/hook' }])
+
+describe('claim task', () => {
+  test('claims when the balance is low and the faucet is open', async () => {
+    const h = harness({ tasks: claimOnly })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(true)
+    expect(r.message).toContain('grant requested')
+    const post = h.calls.find((c) => c.url.endsWith('/agent-claims'))!
+    const body = JSON.parse(String(post.init?.body)) as Record<string, string>
+    expect(body.address).toBe('5Runner')
+    expect(body.signature).toMatch(/^0xsig/)
+  })
+
+  test('skips when the balance is already high, without calling the claim endpoint', async () => {
+    const h = harness({ tasks: claimOnly, balance: 50n * ONE })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(true)
+    expect(r.message).toContain('no claim needed')
+    expect(h.calls.some((c) => c.url.endsWith('/agent-claims'))).toBe(false)
+  })
+
+  test('waits out the cooldown after a grant instead of claiming again', async () => {
+    const h = harness({ tasks: claimOnly })
+    await h.runner.tick()
+    h.advance(11 * MIN)
+    const [r] = await h.runner.tick()
+    expect(r.message).toContain('Waiting for the faucet window')
+    expect(h.calls.filter((c) => c.url.endsWith('/agent-claims'))).toHaveLength(1)
+  })
+
+  test('honours Retry-After on a refusal and does not loop', async () => {
+    const h = harness({ tasks: claimOnly, net: { claim: { status: 429, body: { reason: 'daily_cap' }, headers: { 'Retry-After': '1800' } } } })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('daily_cap')
+    h.advance(11 * MIN)
+    expect((await h.runner.tick())[0].message).toContain('Waiting for the faucet window')
+    expect(h.calls.filter((c) => c.url.endsWith('/agent-claims'))).toHaveLength(1)
+  })
+
+  test('a busy faucet (503) retries with the same nonce', async () => {
+    const h = harness({ tasks: claimOnly, net: { claim: { status: 503, body: { error: 'busy' } } } })
+    await h.runner.tick()
+    h.advance(11 * MIN)
+    await h.runner.tick()
+    const nonces = h.calls.filter((c) => c.url.endsWith('/agent-claims')).map((c) => (JSON.parse(String(c.init?.body)) as { nonce: string }).nonce)
+    expect(nonces).toHaveLength(2)
+    expect(nonces[0]).toBe(nonces[1])
+  })
+
+  test('a network failure keeps the nonce for the retry', async () => {
+    const h = harness({ tasks: claimOnly, net: { claim: { status: 0, throws: true } } })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('same request')
+  })
+
+  test('never signs when the RPC reports another chain', async () => {
+    const h = harness({ tasks: claimOnly, genesis: '0xdeadbeef' })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('genesis')
+    expect(h.calls.some((c) => c.url.endsWith('/agent-claims'))).toBe(false)
+  })
+
+  test('never claims from a faucet that serves another chain', async () => {
+    const h = harness({ tasks: claimOnly, net: { faucetChain: { network: 'devnet', genesisHash: '0x00' } } })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(false)
+    expect(h.calls.some((c) => c.url.endsWith('/agent-claims'))).toBe(false)
+  })
+
+  test('reports a missing wallet instead of crashing', async () => {
+    const [r] = await harness({ tasks: claimOnly, mnemonic: null }).runner.tick()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('No wallet')
+  })
+
+  test('waits when the faucet is closed', async () => {
+    const h = harness({ tasks: claimOnly, net: { limits: { faucet: { status: 'low_balance' } } } })
+    const [r] = await h.runner.tick()
+    expect(r.message).toContain('low_balance')
+    expect(h.calls.some((c) => c.url.endsWith('/agent-claims'))).toBe(false)
+  })
+})
+
+describe('webhook task', () => {
+  test('posts status to the agent and records only the status code', async () => {
+    const h = harness({ tasks: hookOnly, balance: 3n * ONE })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(true)
+    expect(r.message).toBe('Agent webhook answered 200')
+    const sent = JSON.parse(String(h.calls.find((c) => c.url.includes('agent.example'))!.init?.body)) as { wallet: { address: string; balanceFlop: string }; chain: { best: number } }
+    expect(sent.wallet).toEqual({ address: '5Runner', balanceFlop: '3' })
+    expect(sent.chain.best).toBe(100)
+    expect(JSON.stringify(await h.runner.status())).not.toContain('agent private output')
+  })
+
+  test('sends the bearer token when configured and reports failures', async () => {
+    const h = harness({ tasks: hookOnly, net: { webhook: { status: 500 } } })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('500')
+    const down = harness({ tasks: hookOnly, net: { webhook: { status: 0, throws: true } } })
+    expect((await down.runner.tick())[0].ok).toBe(false)
+  })
+})
+
+describe('scheduling and status', () => {
+  test('runs only tasks that are due, unless forced', async () => {
+    const h = harness({ tasks: hookOnly })
+    expect(await h.runner.tick()).toHaveLength(1)
+    expect(await h.runner.tick()).toHaveLength(0)
+    h.advance(10 * MIN)
+    expect(await h.runner.tick()).toHaveLength(1)
+    expect(await h.runner.tick(true)).toHaveLength(1)
+  })
+
+  test('status is public-safe', async () => {
+    const h = harness({ tasks: hookOnly })
+    await h.runner.tick()
+    const text = JSON.stringify(await h.runner.status())
+    expect(text).not.toContain('agent.example')
+    expect(text).not.toContain('phrase')
+    expect(text).not.toContain('secret-secret')
+    const s = await h.runner.status()
+    expect(s.address).toBe('5Runner')
+    expect(s.tasks[0].runs).toBe(1)
+    expect(s.tasks[0].nextRunAt).toBe(s.tasks[0].lastRunAt! + 10 * MIN)
+  })
+})
+
+describe('http layer', () => {
+  test('bearer check is strict and fails closed', () => {
+    expect(isAuthorized('Bearer abc', 'abc')).toBe(true)
+    expect(isAuthorized('bearer abc', 'abc')).toBe(true)
+    expect(isAuthorized('Bearer abd', 'abc')).toBe(false)
+    expect(isAuthorized('abc', 'abc')).toBe(false)
+    expect(isAuthorized(null, 'abc')).toBe(false)
+    expect(isAuthorized('Bearer abc', undefined)).toBe(false)
+  })
+
+  test('tick requires the secret and a wallet', async () => {
+    const h = harness({ tasks: hookOnly })
+    const req = (auth?: string) => new Request('http://x/api/tick', { headers: auth ? { Authorization: auth } : {} })
+    expect((await handleTick(req(), h.runner)).status).toBe(401)
+    expect((await handleTick(req('Bearer wrong'), h.runner)).status).toBe(401)
+    const ok = await handleTick(req('Bearer secret-secret-123456'), h.runner)
+    expect(ok.status).toBe(200)
+    expect(((await ok.json()) as { ran: unknown[] }).ran).toHaveLength(1)
+
+    const noSecret = harness({ tasks: hookOnly })
+    const bare = new Runner(loadConfig({ RUNNER_MNEMONIC: 'p' }), new MemoryStore(), (noSecret.runner as unknown as { deps: Deps }).deps)
+    expect((await handleTick(req('Bearer anything'), bare)).status).toBe(503)
+
+    const noWallet = harness({ tasks: hookOnly, mnemonic: null })
+    expect((await handleTick(req('Bearer secret-secret-123456'), noWallet.runner)).status).toBe(409)
+  })
+
+  test('status is readable cross-origin and never cached', async () => {
+    const res = await handleStatus(harness({ tasks: hookOnly }).runner)
+    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+})

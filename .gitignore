@@ -1,0 +1,10 @@
+node_modules
+dist
+.env
+.env.*
+data/
+.circle/
+*.log
+traces.jsonl
+console.jsonl
+recovery_file*

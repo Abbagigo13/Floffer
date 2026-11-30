@@ -1,0 +1,273 @@
+import type { ChainClient, Signer } from './chain.js'
+import type { RunnerConfig, TaskConfig } from './config.js'
+import { NETWORK, claimMessage, flopToRaw, formatFlop } from './flop.js'
+
+export type Level = 'ok' | 'info' | 'warn' | 'error'
+
+export interface LogLine {
+  at: number
+  taskId: string
+  level: Level
+  text: string
+}
+
+export interface TaskState {
+  runs: number
+  lastRunAt?: number
+  lastOk?: boolean
+  lastMessage?: string
+  /** claim: earliest time the next faucet attempt is allowed. */
+  nextClaimAt?: number
+  /** claim: nonce of a request that has not reached a final result. */
+  pendingNonce?: string
+}
+
+export interface RunnerState {
+  startedAt: number
+  tasks: Record<string, TaskState>
+  log: LogLine[]
+}
+
+export interface StateStore {
+  load(): RunnerState | null
+  save(state: RunnerState): void
+}
+
+export interface Deps {
+  chain: ChainClient
+  /** Resolves the signer lazily so a missing or bad phrase only affects tasks that need it. */
+  signer: () => Promise<Signer | null>
+  fetch: typeof fetch
+  now: () => number
+  mode: 'server' | 'serverless'
+}
+
+export interface TaskResult {
+  id: string
+  ok: boolean
+  message: string
+}
+
+const MAX_LOG = 60
+const FAUCET_COOLDOWN_MS = 24 * 3_600_000
+const WEBHOOK_TIMEOUT_MS = 10_000
+
+export class MemoryStore implements StateStore {
+  private state: RunnerState | null = null
+  load() {
+    return this.state
+  }
+  save(s: RunnerState) {
+    this.state = s
+  }
+}
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : 'Unknown error').slice(0, 160)
+
+export class Runner {
+  private state: RunnerState
+  private running: Promise<TaskResult[]> | null = null
+
+  constructor(
+    readonly config: RunnerConfig,
+    private store: StateStore,
+    private deps: Deps,
+  ) {
+    this.state = store.load() ?? { startedAt: deps.now(), tasks: {}, log: [] }
+  }
+
+  private log(taskId: string, level: Level, text: string) {
+    this.state.log = [{ at: this.deps.now(), taskId, level, text }, ...this.state.log].slice(0, MAX_LOG)
+  }
+
+  get configured(): boolean {
+    return !!this.config.mnemonic
+  }
+
+  /** Runs every task that is due (or all of them when forced). Concurrent calls share one run. */
+  tick(force = false): Promise<TaskResult[]> {
+    this.running ??= this.runDue(force).finally(() => {
+      this.running = null
+    })
+    return this.running
+  }
+
+  private async runDue(force: boolean): Promise<TaskResult[]> {
+    const results: TaskResult[] = []
+    for (const task of this.config.tasks) {
+      const st = (this.state.tasks[task.id] ??= { runs: 0 })
+      const now = this.deps.now()
+      const due = force || st.lastRunAt === undefined || now - st.lastRunAt >= task.everyMinutes * 60_000
+      if (!due) continue
+      let outcome: { ok: boolean; level: Level; message: string }
+      try {
+        outcome = task.type === 'claim' ? await this.runClaim(task, st) : await this.runWebhook(task)
+      } catch (e) {
+        outcome = { ok: false, level: 'error', message: errText(e) }
+      }
+      st.lastRunAt = this.deps.now()
+      st.lastOk = outcome.ok
+      st.lastMessage = outcome.message
+      st.runs += 1
+      this.log(task.id, outcome.level, outcome.message)
+      results.push({ id: task.id, ok: outcome.ok, message: outcome.message })
+    }
+    this.store.save(this.state)
+    return results
+  }
+
+  private async requireReady(): Promise<{ signer: Signer } | { error: string }> {
+    const genesis = await this.deps.chain.genesisHash()
+    // Never act for a chain other than FLOP Testnet.
+    if (genesis !== NETWORK.genesisHash) return { error: 'RPC genesis hash does not match FLOP Testnet. Nothing was signed.' }
+    const signer = await this.deps.signer()
+    if (!signer) return { error: 'No wallet configured (set RUNNER_MNEMONIC).' }
+    return { signer }
+  }
+
+  private async runClaim(task: TaskConfig, st: TaskState) {
+    const now = this.deps.now()
+    if (st.nextClaimAt && now < st.nextClaimAt) {
+      return { ok: true, level: 'info' as Level, message: `Waiting for the faucet window (${Math.ceil((st.nextClaimAt - now) / 60_000)} min left)` }
+    }
+    const ready = await this.requireReady()
+    if ('error' in ready) return { ok: false, level: 'error' as Level, message: ready.error }
+    const { signer } = ready
+
+    const [chainRes, limitsRes] = await Promise.all([this.deps.fetch(`${NETWORK.faucet}/chain`), this.deps.fetch(`${NETWORK.faucet}/limits`)])
+    const faucetChain = (await chainRes.json().catch(() => null)) as { network?: string; genesisHash?: string } | null
+    if (faucetChain?.genesisHash !== NETWORK.genesisHash || faucetChain.network !== 'testnet') {
+      st.nextClaimAt = now + 3_600_000
+      return { ok: false, level: 'error' as Level, message: 'Faucet reports a different chain. Claim blocked.' }
+    }
+    const limits = (await limitsRes.json().catch(() => null)) as { faucet?: { status?: string; agent?: { cooldownSeconds?: number } } } | null
+    if (limits?.faucet?.status !== 'open') {
+      st.nextClaimAt = now + 10 * 60_000
+      return { ok: true, level: 'warn' as Level, message: `Faucet is ${limits?.faucet?.status ?? 'unavailable'}, will retry later` }
+    }
+
+    const balance = await this.deps.chain.freeBalance(signer.address)
+    const threshold = flopToRaw(task.claimBelowFlop ?? 10)
+    if (balance >= threshold) {
+      return { ok: true, level: 'info' as Level, message: `Balance ${formatFlop(balance)} FLOP is at or above ${task.claimBelowFlop ?? 10}, no claim needed` }
+    }
+
+    const nonce = st.pendingNonce ?? String(now)
+    const signature = await signer.sign(claimMessage(signer.address, nonce))
+    let res: Response
+    try {
+      res = await this.deps.fetch(`${NETWORK.faucet}/v1/testnet/agent-claims`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: signer.address, nonce, signature }),
+      })
+    } catch {
+      // Not final: keep the nonce so a retry cannot pay twice.
+      st.pendingNonce = nonce
+      st.nextClaimAt = now + 60_000
+      return { ok: false, level: 'warn' as Level, message: 'Could not reach the faucet, will retry with the same request' }
+    }
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    if (res.ok) {
+      st.pendingNonce = undefined
+      st.nextClaimAt = now + (limits?.faucet?.agent?.cooldownSeconds ?? FAUCET_COOLDOWN_MS / 1000) * 1000
+      return { ok: true, level: 'ok' as Level, message: `Faucet grant requested${typeof body?.txHash === 'string' ? ` (tx ${body.txHash.slice(0, 10)}…)` : ''}` }
+    }
+    const retryHeader = Number(res.headers.get('Retry-After'))
+    const retry = typeof body?.retryAfterSeconds === 'number' ? body.retryAfterSeconds : Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : undefined
+    const retrySame = res.status >= 500
+    st.pendingNonce = retrySame ? nonce : undefined
+    st.nextClaimAt = now + (retry ?? (retrySame ? 60 : 3600)) * 1000
+    const reason = typeof body?.reason === 'string' ? ` (${body.reason})` : ''
+    return { ok: false, level: 'warn' as Level, message: `Faucet refused: ${res.status}${reason}` }
+  }
+
+  private async runWebhook(task: TaskConfig) {
+    if (!task.url) return { ok: false, level: 'error' as Level, message: 'No webhook URL configured' }
+    const signer = await this.deps.signer().catch(() => null)
+    let balanceFlop: string | null = null
+    let heads: { best: number; finalized: number } | null = null
+    try {
+      if (signer) balanceFlop = formatFlop(await this.deps.chain.freeBalance(signer.address), 6)
+      heads = await this.deps.chain.heads()
+    } catch {
+      /* the agent still gets a tick, with whatever we could read */
+    }
+    const payload = {
+      event: 'runner.tick',
+      task: task.id,
+      time: new Date(this.deps.now()).toISOString(),
+      network: { name: NETWORK.name, genesisHash: NETWORK.genesisHash },
+      wallet: signer ? { address: signer.address, balanceFlop } : null,
+      chain: heads,
+    }
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), WEBHOOK_TIMEOUT_MS)
+    try {
+      const res = await this.deps.fetch(task.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(this.config.webhookToken ? { Authorization: `Bearer ${this.config.webhookToken}` } : {}) },
+        body: JSON.stringify(payload),
+        signal: ctl.signal,
+      })
+      // The response body can contain private agent output, so only the status is recorded.
+      return { ok: res.ok, level: (res.ok ? 'ok' : 'warn') as Level, message: `Agent webhook answered ${res.status}` }
+    } catch (e) {
+      return { ok: false, level: 'warn' as Level, message: ctl.signal.aborted ? 'Agent webhook timed out' : `Agent webhook failed: ${errText(e)}` }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Public, secret-free snapshot for the dashboard. */
+  async status() {
+    const now = this.deps.now()
+    let address: string | null = null
+    let balanceFlop: string | null = null
+    let heads: { best: number; finalized: number } | null = null
+    let signerError: string | null = null
+    try {
+      const signer = await this.deps.signer()
+      address = signer?.address ?? null
+    } catch (e) {
+      signerError = errText(e)
+    }
+    try {
+      if (address) balanceFlop = formatFlop(await this.deps.chain.freeBalance(address), 6)
+      heads = await this.deps.chain.heads()
+    } catch {
+      /* chain unreachable right now */
+    }
+    return {
+      ok: true as const,
+      mode: this.deps.mode,
+      now,
+      startedAt: this.state.startedAt,
+      network: { name: NETWORK.name, genesisHash: NETWORK.genesisHash },
+      configured: this.configured,
+      tickEnabled: !!this.config.secret,
+      address,
+      balanceFlop,
+      chain: heads,
+      problems: [...this.config.errors, ...(signerError ? [signerError] : [])],
+      tasks: this.config.tasks.map((t) => {
+        const st = this.state.tasks[t.id]
+        return {
+          id: t.id,
+          type: t.type,
+          everyMinutes: t.everyMinutes,
+          runs: st?.runs ?? 0,
+          lastRunAt: st?.lastRunAt ?? null,
+          nextRunAt: st?.lastRunAt ? st.lastRunAt + t.everyMinutes * 60_000 : null,
+          lastOk: st?.lastOk ?? null,
+          lastMessage: st?.lastMessage ?? null,
+        }
+      }),
+      log: this.state.log.slice(0, 30),
+    }
+  }
+
+  async close() {
+    await this.deps.chain.close()
+  }
+}
