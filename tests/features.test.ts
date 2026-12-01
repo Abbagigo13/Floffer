@@ -138,6 +138,17 @@ describe('runner client helpers', () => {
     expect(normalizeRunnerUrl('not a url')).toBeNull()
   })
 
+  test('builds a payment task and enforces the spending limits', () => {
+    const base = { claim: { enabled: false, everyMinutes: 60, belowFlop: 10 }, webhook: { enabled: false, everyMinutes: 15, url: '' } }
+    const spend = { enabled: true, everyMinutes: 60, miner: '5HKhN9Bf3TmMNDd6LCjRx755kAFWjNAeG9ceNqaXuyGnqUW2', endpoint: 'https://miner.example', model: 'qwen/qwen3-8b', maxFlop: 0.01, dailyCapFlop: 0.02 }
+    const ok = buildTasksJson({ ...base, spend })
+    expect(ok.problems).toEqual([])
+    expect(JSON.parse(ok.json)[0]).toMatchObject({ id: 'spend', type: 'spend', maxFlop: 0.01, dailyCapFlop: 0.02 })
+    for (const bad of [{ miner: 'nope' }, { endpoint: 'http://miner.example' }, { model: 'a b' }, { maxFlop: 2 }, { maxFlop: 0 }, { dailyCapFlop: 0.001 }, { dailyCapFlop: 9 }]) {
+      expect(buildTasksJson({ ...base, spend: { ...spend, ...bad } }).problems.length).toBeGreaterThan(0)
+    }
+  })
+
   test('builds RUNNER_TASKS from the form and reports problems', () => {
     const ok = buildTasksJson({ claim: { enabled: true, everyMinutes: 60, belowFlop: 10 }, webhook: { enabled: true, everyMinutes: 15, url: 'https://agent.example/hook' } })
     expect(ok.problems).toEqual([])

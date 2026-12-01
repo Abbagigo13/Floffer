@@ -16,7 +16,7 @@ Runs lint, then the TypeScript typecheck. Both must report zero errors. The lint
 bun run test
 ```
 
-68 tests, under a second, no network needed.
+80 tests, under a second, no network needed.
 
 | File | What it covers |
 | --- | --- |
@@ -117,6 +117,15 @@ curl -s -H 'Authorization: Bearer local-test-secret-123456' 'localhost:3001/api/
 - [ ] A webhook task pointed at a local listener receives the JSON payload and the bearer token, and the status page shows only the HTTP code.
 - [ ] Stopping the backend turns the card to Not connected within about 20 seconds.
 - [ ] Saving a Render address in the field switches the card to that runner. A non-https address is rejected.
+
+### Runner payment task (needs a funded wallet and a reachable miner)
+Not covered by automated tests against a real chain. Do this once, with the smallest amount, before trusting it:
+- [ ] Get the miner's address and its public https session address from its operator, and a model id it serves.
+- [ ] Pay by hand first with the CLI: `flop --network testnet --keystore wallet.json --password-env FLOP_PW session run --miner <addr> --endpoint <https url> --model <id> --prompt 'Reply OK.' --max-flop 0.01 --json`. Confirm it settles.
+- [ ] On the always-on runner set a `spend` task with `maxFlop` 0.01 and `dailyCapFlop` 0.02, then call `/api/tick?force=1`. The status shows "Paid …" and the wallet balance drops by about 0.01 plus a small fee.
+- [ ] Force two more ticks: the third run reports "Daily spend limit reached".
+- [ ] Point the task at a wrong endpoint: it reports "Could not pay" and the daily total is not used up.
+- [ ] Try it on Vercel: the task reports that it needs the always-on runner and spends nothing.
 
 ### Runner (deployed)
 - [ ] **Vercel:** `/api/status` returns JSON (not the app's HTML). `/api/tick` without the header returns 401. With `Authorization: Bearer <secret>` it returns the list of tasks that ran. The daily cron appears under the project's Cron Jobs.

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createChainClient, createSigner, type Signer } from './chain.js'
 import { loadConfig } from './config.js'
+import { createSpender } from './spend.js'
 import { MemoryStore, Runner, type RunnerState, type StateStore } from './core.js'
 
 /** Keeps state in a JSON file so a restart does not forget the last claim time. Best effort. */
@@ -34,8 +35,10 @@ export function getRunner(opts: { mode: 'server' | 'serverless'; statePath?: str
   if (singleton) return singleton
   const config = loadConfig(process.env)
   let signerPromise: Promise<Signer | null> | null = null
+  const chain = createChainClient()
   singleton = new Runner(config, opts.statePath ? new FileStore(opts.statePath) : new MemoryStore(), {
-    chain: createChainClient(),
+    chain,
+    spend: createSpender(chain),
     signer: () => {
       if (!config.mnemonic) return Promise.resolve(null)
       signerPromise ??= createSigner(config.mnemonic)

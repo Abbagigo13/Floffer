@@ -1,6 +1,8 @@
 import { NETWORK } from './flop.js'
 
 export interface ChainClient {
+  /** The raw polkadot-js API, for SDK calls that need it. */
+  rawApi(): Promise<import('@polkadot/api').ApiPromise>
   genesisHash(): Promise<string>
   freeBalance(address: string): Promise<bigint>
   heads(): Promise<{ best: number; finalized: number }>
@@ -10,6 +12,8 @@ export interface ChainClient {
 export interface Signer {
   address: string
   sign(message: string): Promise<string>
+  /** The signing key, for sending transactions. Never serialise or log it. */
+  pair?: import('@polkadot/keyring/types').KeyringPair
 }
 
 type Api = import('@polkadot/api').ApiPromise
@@ -28,6 +32,7 @@ export function createChainClient(rpc: string = NETWORK.rpcWs): ChainClient {
     return apiPromise
   }
   return {
+    rawApi: api,
     async genesisHash() {
       return (await api()).genesisHash.toHex()
     },
@@ -60,5 +65,5 @@ export async function createSigner(mnemonic: string): Promise<Signer> {
   await util.cryptoWaitReady()
   if (!util.mnemonicValidate(mnemonic)) throw new Error('RUNNER_MNEMONIC is not a valid recovery phrase')
   const pair = new Keyring({ type: 'sr25519', ss58Format: NETWORK.ss58Format }).addFromMnemonic(mnemonic)
-  return { address: pair.address, sign: (m) => Promise.resolve(u8aToHex(pair.sign(stringToU8a(m)))) }
+  return { address: pair.address, pair, sign: (m) => Promise.resolve(u8aToHex(pair.sign(stringToU8a(m)))) }
 }

@@ -4,6 +4,7 @@ import { formatFlop as clientFormat } from '../src/flop/format'
 import type { ChainClient, Signer } from '../server/chain'
 import { DEFAULT_TASKS, loadConfig, parseTasks } from '../server/config'
 import { MemoryStore, Runner, type Deps } from '../server/core'
+import { SpendError, type SpendFn } from '../server/spend'
 import { NETWORK, claimMessage, flopToRaw, formatFlop } from '../server/flop'
 import { handleStatus, handleTick, isAuthorized } from '../server/http'
 
@@ -70,7 +71,7 @@ interface Net {
   webhook?: { status: number; throws?: boolean }
 }
 
-function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS'] } = {}) {
+function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS']; spend?: SpendFn } = {}) {
   let now = 1_000_000_000_000
   const calls: Array<{ url: string; init?: RequestInit }> = []
   const net: Net = {
@@ -81,6 +82,7 @@ function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic
     ...opts.net,
   }
   const chain: ChainClient = {
+    rawApi: () => Promise.reject(new Error('no api in tests')),
     genesisHash: () => Promise.resolve(opts.genesis ?? NETWORK.genesisHash),
     freeBalance: () => Promise.resolve(opts.balance ?? 0n),
     heads: () => Promise.resolve({ best: 100, finalized: 98 }),
@@ -100,7 +102,7 @@ function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic
     if (net.webhook?.throws) return Promise.reject(new Error('boom'))
     return json({ secret: 'agent private output' }, net.webhook?.status ?? 200)
   }) as typeof fetch
-  const deps: Deps = { chain, signer: () => Promise.resolve(opts.mnemonic === null ? null : signer), fetch: fetchImpl, now: () => now, mode: 'server' }
+  const deps: Deps = { chain, signer: () => Promise.resolve(opts.mnemonic === null ? null : signer), fetch: fetchImpl, now: () => now, mode: 'server', spend: opts.spend }
   const config = loadConfig({ RUNNER_MNEMONIC: opts.mnemonic === null ? undefined : 'phrase', RUNNER_SECRET: 'secret-secret-123456', RUNNER_TASKS: opts.tasks })
   const runner = new Runner(config, new MemoryStore(), deps)
   return { runner, calls, advance: (ms: number) => (now += ms) }
@@ -281,5 +283,109 @@ describe('http layer', () => {
     const res = await handleStatus(harness({ tasks: hookOnly }).runner)
     expect(res.headers.get('access-control-allow-origin')).toBe('*')
     expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+})
+
+const MINER = '5HKhN9Bf3TmMNDd6LCjRx755kAFWjNAeG9ceNqaXuyGnqUW2'
+const spendTask = (extra: Record<string, unknown> = {}) =>
+  JSON.stringify([{ id: 'spend', type: 'spend', everyMinutes: 10, miner: MINER, endpoint: 'https://miner.example', model: 'qwen/qwen3-8b', maxFlop: 0.01, dailyCapFlop: 0.02, ...extra }])
+
+describe('spend task config', () => {
+  test('accepts a valid payment task and fills safe defaults', () => {
+    const r = parseTasks(JSON.stringify([{ id: 's', type: 'spend', everyMinutes: 30, miner: MINER, endpoint: 'https://miner.example', model: 'qwen/qwen3-8b' }]))
+    expect(r.errors).toEqual([])
+    expect(r.tasks[0]).toMatchObject({ maxFlop: 0.01, dailyCapFlop: 0.02, prompt: 'Reply with OK.' })
+  })
+
+  test('rejects unsafe or malformed payment tasks', () => {
+    const bad = (extra: Record<string, unknown>) => parseTasks(spendTask(extra)).errors.length
+    expect(bad({ miner: 'not-an-address' })).toBe(1)
+    expect(bad({ endpoint: 'http://miner.example' })).toBe(1)
+    expect(bad({ endpoint: 'https://u:p@miner.example' })).toBe(1)
+    expect(bad({ model: 'bad model!' })).toBe(1)
+    expect(bad({ maxFlop: 0 })).toBe(1)
+    expect(bad({ maxFlop: 5 })).toBe(1)
+    expect(bad({ dailyCapFlop: 0.001 })).toBe(1)
+    expect(bad({ dailyCapFlop: 50 })).toBe(1)
+    expect(bad({ prompt: 'x'.repeat(501) })).toBe(1)
+  })
+})
+
+describe('spend task', () => {
+  const ok: SpendFn = () => Promise.resolve({ channelId: '0xchannel0123456789', turns: 1 })
+
+  test('pays the miner with the configured escrow and records the result', async () => {
+    const seen: bigint[] = []
+    const h = harness({ tasks: spendTask(), balance: 5n * ONE, spend: (a) => (seen.push(a.maxFlopRaw), ok(a)) })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(true)
+    expect(r.message).toContain('Paid')
+    expect(seen).toEqual([ONE / 100n])
+  })
+
+  test('stops at the daily limit', async () => {
+    let calls = 0
+    const h = harness({ tasks: spendTask(), balance: 5n * ONE, spend: (a) => (calls++, ok(a)) })
+    await h.runner.tick()
+    h.advance(11 * MIN)
+    await h.runner.tick()
+    h.advance(11 * MIN)
+    const [third] = await h.runner.tick()
+    expect(calls).toBe(2)
+    expect(third.message).toContain('Daily spend limit')
+  })
+
+  test('skips when the balance cannot cover the payment and fees', async () => {
+    let calls = 0
+    const h = harness({ tasks: spendTask(), balance: ONE / 20n, spend: (a) => (calls++, ok(a)) })
+    const [r] = await h.runner.tick()
+    expect(r.message).toContain('too low')
+    expect(calls).toBe(0)
+  })
+
+  test('a failure before any channel opens does not use up the daily limit', async () => {
+    let calls = 0
+    const h = harness({ tasks: spendTask({ dailyCapFlop: 0.01 }), balance: 5n * ONE, spend: () => (calls++, Promise.reject(new SpendError('miner unreachable'))) })
+    expect((await h.runner.tick())[0].ok).toBe(false)
+    h.advance(11 * MIN)
+    await h.runner.tick()
+    expect(calls).toBe(2)
+  })
+
+  test('a failure after a channel opened keeps the amount committed and reports the channel', async () => {
+    let calls = 0
+    const h = harness({ tasks: spendTask({ dailyCapFlop: 0.01 }), balance: 5n * ONE, spend: () => (calls++, Promise.reject(new SpendError('timed out', '0xabcdef0123456789'))) })
+    const [r] = await h.runner.tick()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('0xabcdef01')
+    h.advance(11 * MIN)
+    expect((await h.runner.tick())[0].message).toContain('Daily spend limit')
+    expect(calls).toBe(1)
+  })
+
+  test('an unknown outcome (timeout) is treated as spent', async () => {
+    const h = harness({ tasks: spendTask({ dailyCapFlop: 0.01 }), balance: 5n * ONE, spend: () => Promise.reject(new SpendError('took too long', undefined, true)) })
+    expect((await h.runner.tick())[0].ok).toBe(false)
+    h.advance(11 * MIN)
+    expect((await h.runner.tick())[0].message).toContain('Daily spend limit')
+  })
+
+  test('never pays on the wrong chain, without a wallet, or on a host without the SDK', async () => {
+    let calls = 0
+    const spy: SpendFn = (a) => (calls++, ok(a))
+    expect((await harness({ tasks: spendTask(), balance: 5n * ONE, genesis: '0xbad', spend: spy }).runner.tick())[0].ok).toBe(false)
+    expect((await harness({ tasks: spendTask(), balance: 5n * ONE, mnemonic: null, spend: spy }).runner.tick())[0].ok).toBe(false)
+    expect(calls).toBe(0)
+    const noSdk = (await harness({ tasks: spendTask(), balance: 5n * ONE }).runner.tick())[0]
+    expect(noSdk.ok).toBe(false)
+    expect(noSdk.message).toContain('Docker')
+  })
+
+  test('the public status never shows the prompt or endpoint', async () => {
+    const h = harness({ tasks: spendTask({ prompt: 'secret prompt text' }), balance: 5n * ONE, spend: ok })
+    await h.runner.tick()
+    const text = JSON.stringify(await h.runner.status())
+    expect(text).not.toContain('secret prompt text')
+    expect(text).not.toContain('miner.example')
   })
 })

@@ -1,4 +1,4 @@
-export type TaskType = 'claim' | 'webhook'
+export type TaskType = 'claim' | 'webhook' | 'spend'
 
 export interface TaskConfig {
   id: string
@@ -8,7 +8,19 @@ export interface TaskConfig {
   claimBelowFlop?: number
   /** webhook: where to POST the agent's status. Never exposed by the status endpoint. */
   url?: string
+  /** spend: the miner to pay, its public session endpoint, and the model to ask for. */
+  miner?: string
+  endpoint?: string
+  model?: string
+  prompt?: string
+  /** spend: escrow (the payment) per run, in FLOP. The miner is paid all of it. */
+  maxFlop?: number
+  /** spend: ceiling on FLOP committed per UTC day. */
+  dailyCapFlop?: number
 }
+
+export const MAX_SPEND_PER_RUN_FLOP = 1
+export const MAX_SPEND_PER_DAY_FLOP = 5
 
 export interface RunnerConfig {
   mnemonic?: string
@@ -23,6 +35,8 @@ export const DEFAULT_TASKS: TaskConfig[] = [{ id: 'claim', type: 'claim', everyM
 
 const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/i
 const MAX_TASKS = 10
+const SS58 = /^[1-9A-HJ-NP-Za-km-z]{46,50}$/
+const MODEL = /^[a-z0-9][a-z0-9._/-]{0,79}$/i
 const MIN_SECRET = 16
 
 function isAllowedWebhook(raw: string): boolean {
@@ -57,7 +71,7 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
     if (!ID.test(id)) return void errors.push(`${label}: id must be 1-32 letters, digits, "-" or "_"`)
     if (seen.has(id)) return void errors.push(`${label}: duplicate id "${id}"`)
     const type = t.type
-    if (type !== 'claim' && type !== 'webhook') return void errors.push(`${label}: type must be "claim" or "webhook"`)
+    if (type !== 'claim' && type !== 'webhook' && type !== 'spend') return void errors.push(`${label}: type must be "claim", "webhook" or "spend"`)
     const every = Number(t.everyMinutes)
     if (!Number.isInteger(every) || every < 1 || every > 10_080) return void errors.push(`${label}: everyMinutes must be a whole number from 1 to 10080`)
     seen.add(id)
@@ -65,6 +79,20 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
       const below = t.claimBelowFlop === undefined ? 10 : Number(t.claimBelowFlop)
       if (!Number.isFinite(below) || below < 0) return void errors.push(`${label}: claimBelowFlop must be 0 or more`)
       tasks.push({ id, type, everyMinutes: every, claimBelowFlop: below })
+    } else if (type === 'spend') {
+      const miner = typeof t.miner === 'string' ? t.miner.trim() : ''
+      const endpoint = typeof t.endpoint === 'string' ? t.endpoint.trim() : ''
+      const model = typeof t.model === 'string' ? t.model.trim() : ''
+      const prompt = typeof t.prompt === 'string' && t.prompt.trim() ? t.prompt.trim() : 'Reply with OK.'
+      const maxFlop = Number(t.maxFlop ?? 0.01)
+      const dailyCapFlop = Number(t.dailyCapFlop ?? maxFlop * 2)
+      if (!SS58.test(miner)) return void errors.push(`${label}: miner must be a FLOP address`)
+      if (!isAllowedWebhook(endpoint)) return void errors.push(`${label}: endpoint must be the miner's https address`)
+      if (!MODEL.test(model)) return void errors.push(`${label}: model must be a model id such as qwen/qwen3-8b`)
+      if (prompt.length > 500) return void errors.push(`${label}: prompt must be 500 characters or fewer`)
+      if (!(maxFlop > 0 && maxFlop <= MAX_SPEND_PER_RUN_FLOP)) return void errors.push(`${label}: maxFlop must be above 0 and at most ${MAX_SPEND_PER_RUN_FLOP}`)
+      if (!(dailyCapFlop >= maxFlop && dailyCapFlop <= MAX_SPEND_PER_DAY_FLOP)) return void errors.push(`${label}: dailyCapFlop must be at least maxFlop and at most ${MAX_SPEND_PER_DAY_FLOP}`)
+      tasks.push({ id, type, everyMinutes: every, miner, endpoint, model, prompt, maxFlop, dailyCapFlop })
     } else {
       const url = typeof t.url === 'string' ? t.url : ''
       if (!isAllowedWebhook(url)) return void errors.push(`${label}: url must be https (no credentials in the URL)`)

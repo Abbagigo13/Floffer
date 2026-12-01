@@ -82,7 +82,7 @@ export function RunnerStatusCard({ runner, walletAddress }: { runner: RunnerStat
                     <span className="flex items-center gap-2 text-sm font-semibold">
                       <Dot tone={t.lastOk === null ? 'idle' : t.lastOk ? 'ok' : 'warn'} />
                       {t.id}
-                      <span className="text-xs font-normal" style={{ color: 'var(--subtle)' }}>{t.type === 'claim' ? 'faucet claim' : 'agent webhook'} · every {t.everyMinutes} min</span>
+                      <span className="text-xs font-normal" style={{ color: 'var(--subtle)' }}>{t.type === 'claim' ? 'faucet claim' : t.type === 'spend' ? 'pay a miner' : 'agent webhook'} · every {t.everyMinutes} min</span>
                     </span>
                     <span className="text-xs tabular-nums" style={{ color: 'var(--subtle)' }}>{t.runs} run{t.runs === 1 ? '' : 's'}</span>
                   </div>

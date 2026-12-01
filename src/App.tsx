@@ -123,7 +123,7 @@ export default function App() {
             {tab === 'runner' ? (
               <>
                 <RunnerStatusCard runner={runner} walletAddress={agent.wallet?.address ?? null} />
-                <RunnerSetupCard runner={runner} />
+                <RunnerSetupCard runner={runner} shortlist={shortlist.list} />
               </>
             ) : null}
             {tab === 'tools' ? (

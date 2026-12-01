@@ -37,6 +37,14 @@ The runner is a small server you host (Vercel functions, or a Docker service on 
 - Claims never loop: after a refusal the runner waits for the faucet's `Retry-After` time, and a claim without a final result is retried with the same nonce.
 - Concurrent ticks share one run, and each webhook call times out after 10 seconds.
 
+**The payment task (`spend`) moves money**
+- It pays a miner an escrow, and a cooperative settlement pays the miner all of it with no refund of unused capacity. Treat every run as a payment.
+- Hard limits, enforced by the runner and not just the form: at most 1 FLOP per run and 5 FLOP per UTC day. The amount is counted against the daily limit before the attempt, so a crash cannot exceed it. It is given back only when nothing was opened on chain. A timeout is counted as spent.
+- It needs balance for the escrow plus a fee reserve, and it checks the chain identity before signing.
+- The miner and its endpoint come from your own configuration. Pay only miners you trust, and check the address on FLOPScan. A malicious endpoint cannot take more than the escrow you set.
+- It has not been tested with real funds. Start with the smallest amount.
+- The prompt, the miner's reply and the endpoint address are never shown in the public status.
+
 **Limitations**
 - Anyone who can read your host's environment variables can control the runner wallet. Use a wallet that only ever holds test FLOP.
 - The wallet address and balance are visible to anyone who knows the status URL. Onchain data is public anyway, but it links the URL to the wallet.

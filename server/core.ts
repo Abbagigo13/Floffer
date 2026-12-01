@@ -1,6 +1,7 @@
 import type { ChainClient, Signer } from './chain.js'
 import type { RunnerConfig, TaskConfig } from './config.js'
 import { NETWORK, claimMessage, flopToRaw, formatFlop } from './flop.js'
+import { SpendError, type SpendFn } from './spend.js'
 
 export type Level = 'ok' | 'info' | 'warn' | 'error'
 
@@ -20,6 +21,11 @@ export interface TaskState {
   nextClaimAt?: number
   /** claim: nonce of a request that has not reached a final result. */
   pendingNonce?: string
+  /** spend: FLOP committed today (raw units, string) and the UTC day it belongs to. */
+  spentDay?: string
+  spentRaw?: string
+  /** spend: channel of the last payment that did not finish cleanly, kept for recovery. */
+  lastChannelId?: string
 }
 
 export interface RunnerState {
@@ -40,6 +46,8 @@ export interface Deps {
   fetch: typeof fetch
   now: () => number
   mode: 'server' | 'serverless'
+  /** Pays a miner for inference. Absent on hosts without the FLOP SDK. */
+  spend?: SpendFn
 }
 
 export interface TaskResult {
@@ -104,7 +112,7 @@ export class Runner {
       if (!due) continue
       let outcome: { ok: boolean; level: Level; message: string }
       try {
-        outcome = task.type === 'claim' ? await this.runClaim(task, st) : await this.runWebhook(task)
+        outcome = task.type === 'claim' ? await this.runClaim(task, st) : task.type === 'spend' ? await this.runSpend(task, st) : await this.runWebhook(task)
       } catch (e) {
         outcome = { ok: false, level: 'error', message: errText(e) }
       }
@@ -183,6 +191,48 @@ export class Runner {
     st.nextClaimAt = now + (retry ?? (retrySame ? 60 : 3600)) * 1000
     const reason = typeof body?.reason === 'string' ? ` (${body.reason})` : ''
     return { ok: false, level: 'warn' as Level, message: `Faucet refused: ${res.status}${reason}` }
+  }
+
+  private async runSpend(task: TaskConfig, st: TaskState) {
+    if (!this.deps.spend) return { ok: false, level: 'warn' as Level, message: 'Paying miners needs the always-on runner (Docker). This host cannot do it.' }
+    const ready = await this.requireReady()
+    if ('error' in ready) return { ok: false, level: 'error' as Level, message: ready.error }
+    const { signer } = ready
+
+    const perRun = flopToRaw(task.maxFlop ?? 0)
+    const dailyCap = flopToRaw(task.dailyCapFlop ?? 0)
+    const fee = flopToRaw(0.1)
+    const day = new Date(this.deps.now()).toISOString().slice(0, 10)
+    if (st.spentDay !== day) {
+      st.spentDay = day
+      st.spentRaw = '0'
+    }
+    const spent = BigInt(st.spentRaw ?? '0')
+    if (spent + perRun > dailyCap) {
+      return { ok: true, level: 'info' as Level, message: `Daily spend limit reached (${formatFlop(spent)} of ${formatFlop(dailyCap)} FLOP committed today)` }
+    }
+    const balance = await this.deps.chain.freeBalance(signer.address)
+    if (balance < perRun + fee) {
+      return { ok: true, level: 'info' as Level, message: `Balance ${formatFlop(balance)} FLOP is too low to pay ${formatFlop(perRun)} plus fees, skipping` }
+    }
+
+    // Commit the amount before the attempt so a crash mid-payment can never exceed the daily limit.
+    st.spentRaw = (spent + perRun).toString()
+    try {
+      const done = await this.deps.spend({ signer, miner: task.miner ?? '', endpoint: task.endpoint ?? '', model: task.model ?? '', prompt: task.prompt ?? 'Reply with OK.', maxFlopRaw: perRun })
+      st.lastChannelId = undefined
+      return { ok: true, level: 'ok' as Level, message: `Paid ${task.miner?.slice(0, 8)}… ${formatFlop(perRun)} FLOP for ${done.turns} turn(s) (channel ${done.channelId.slice(0, 10)}…)` }
+    } catch (e) {
+      const channelId = e instanceof SpendError ? e.channelId : undefined
+      if (channelId || (e instanceof SpendError && e.uncertain)) {
+        // A channel was opened, so the escrow may be locked until recovery or expiry. Keep it counted.
+        st.lastChannelId = channelId
+        return { ok: false, level: 'error' as Level, message: `Payment did not finish: ${errText(e)}${channelId ? ` (channel ${channelId.slice(0, 10)}… may need recovery)` : ''}` }
+      }
+      // Nothing was opened, so nothing was committed.
+      st.spentRaw = spent.toString()
+      return { ok: false, level: 'warn' as Level, message: `Could not pay: ${errText(e)}` }
+    }
   }
 
   private async runWebhook(task: TaskConfig) {

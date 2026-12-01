@@ -45,7 +45,8 @@ server/                   runner backend (self-contained, no imports from src/)
   flop.ts                 network constants + amount helpers (kept in sync by a test)
   config.ts               RUNNER_TASKS parsing and validation, env loading
   chain.ts                RPC client and sr25519 signer (lazy polkadot-js)
-  core.ts                 Runner: tasks, schedule, claim and webhook logic, public status
+  core.ts                 Runner: tasks, schedule, claim, webhook and spend logic, public status
+  spend.ts                pays a named miner via @flop-labs/sdk runDirectSession (optional install, Docker only)
   http.ts                 status, tick (bearer auth), health handlers (Web Request/Response)
   instance.ts             singleton runner, optional file state store
   index.ts                always-on server (node:http) with a 30s scheduler
@@ -64,7 +65,8 @@ Everything is in `localStorage` under the prefix `flop-agent-` (wallet, log, cla
 - **One logic, two hosts.** `server/core.ts` is host-agnostic. `server/index.ts` runs it always-on (Render, local). `api/*.ts` runs it per request on Vercel. Handlers use Web `Request`/`Response` only, never `Bun.*`.
 - **Imports use `.js` extensions** (`./core.js`) so Vercel's Node ESM runtime resolves them. TypeScript and Bun map them back to `.ts`.
 - **Self-contained.** `server/` must not import from `src/` (the Docker image and functions deploy without it). `tests/runner.test.ts` checks the duplicated constants match.
-- **Tasks:** `claim` (faucet claim when balance is low and faucet is open, honours Retry-After, reuses the nonce after a non-final result) and `webhook` (POST wallet, balance and heads to the owner's agent URL). Add a task type in `config.ts` (validation), `core.ts` (execution) and `src/flop/runner.ts` (form builder).
+- **Tasks:** `claim` (faucet claim when balance is low and faucet is open, honours Retry-After, reuses the nonce after a non-final result), `webhook` (POST wallet, balance and heads to the owner's agent URL) and `spend` (pay one named miner an escrow through the SDK's direct compute-channel session). Add a task type in `config.ts` (validation), `core.ts` (execution) and `src/flop/runner.ts` (form builder).
+- **Spend task rules (money moves here, keep these):** per-run cap 1 FLOP and daily cap 5 FLOP (`config.ts`); the amount is committed to the daily total *before* the attempt; it is released only when the failure happened before any channel opened; a timeout counts as spent; balance must cover the escrow plus a fee reserve; genesis is checked first; the prompt, reply and miner endpoint never appear in the public status. The SDK is imported with a computed specifier so Vercel does not bundle it; on Vercel the task reports that it needs the Docker runner. **Not yet verified with a funded wallet**: do the manual test in TESTING.md before relying on it.
 - **Auth:** `/api/tick` needs `Authorization: Bearer <RUNNER_SECRET or CRON_SECRET>`, constant-time compared, fails closed. `/api/status` is public and secret-free: never add webhook URLs, response bodies, tokens or the phrase to it.
 - **Schedule limits (document honestly):** Vercel Hobby cron runs at most daily; free Render sleeps after ~15 min and has no persistent disk. External pingers (cron-job.org) calling `/api/tick` fix both.
 - **Dev:** `bun run server` on :3001. Vite proxies `/api` and `/healthz` to it.

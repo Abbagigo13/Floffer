@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { ChevronDown, KeyRound } from 'lucide-react'
 import { toast } from 'sonner'
-import { buildTasksJson, normalizeRunnerUrl, type RunnerState } from '@/flop/runner'
+import type { Shortlist } from '@/flop/market'
+import { SPEND_LIMITS, buildTasksJson, normalizeRunnerUrl, type RunnerState } from '@/flop/runner'
 import { Card, CopyButton } from './ui'
 
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
@@ -36,13 +37,14 @@ function Steps({ title, steps }: { title: string; steps: string[] }) {
   )
 }
 
-export function RunnerSetupCard({ runner }: { runner: RunnerState }) {
+export function RunnerSetupCard({ runner, shortlist }: { runner: RunnerState; shortlist: Shortlist }) {
   const [urlInput, setUrlInput] = useState(runner.url)
   const [claim, setClaim] = useState({ enabled: true, everyMinutes: 60, belowFlop: 10 })
   const [hook, setHook] = useState({ enabled: false, everyMinutes: 15, url: '' })
+  const [spend, setSpend] = useState({ enabled: false, everyMinutes: 60, miner: shortlist.miners[0] ?? '', endpoint: '', model: shortlist.model ?? '', maxFlop: 0.01, dailyCapFlop: 0.02 })
   const [secret, setSecret] = useState('')
 
-  const plan = useMemo(() => buildTasksJson({ claim, webhook: hook }), [claim, hook])
+  const plan = useMemo(() => buildTasksJson({ claim, webhook: hook, spend }), [claim, hook, spend])
 
   const saveUrl = () => {
     const n = normalizeRunnerUrl(urlInput)
@@ -93,6 +95,37 @@ export function RunnerSetupCard({ runner }: { runner: RunnerState }) {
               <Field label="Every (min)">
                 <input className={inputCls} style={border} inputMode="numeric" value={hook.everyMinutes} onChange={(e) => setHook({ ...hook, everyMinutes: Number(e.target.value) })} />
               </Field>
+            </div>
+          ) : null}
+          <label className="inner flex min-h-[44px] cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-sm font-medium">
+            Pay a miner for inference
+            <input type="checkbox" checked={spend.enabled} onChange={(e) => setSpend({ ...spend, enabled: e.target.checked })} className="h-5 w-5 accent-[#acc6e9]" />
+          </label>
+          {spend.enabled ? (
+            <div className="space-y-3">
+              <p className="text-xs text-pretty" style={{ color: 'var(--warn)' }}>
+                Experimental and untested with real funds. Each run commits the full amount below to the miner as a payment, with no refund of unused capacity. It only works on the always-on (Render) runner, and the miner must expose a public https session endpoint.
+              </p>
+              <Field label="Miner address" hint={shortlist.miners.length ? 'Prefilled from your Market shortlist.' : 'Star a miner in the Market tab to prefill this.'}>
+                <input className={`${inputCls} mono`} style={border} value={spend.miner} onChange={(e) => setSpend({ ...spend, miner: e.target.value })} spellCheck={false} />
+              </Field>
+              <Field label="Miner endpoint" hint="The miner's public https session address. Ask the miner's operator.">
+                <input className={inputCls} style={border} value={spend.endpoint} placeholder="https://miner.example.com" onChange={(e) => setSpend({ ...spend, endpoint: e.target.value })} />
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Model">
+                  <input className={inputCls} style={border} value={spend.model} placeholder="qwen/qwen3-8b" onChange={(e) => setSpend({ ...spend, model: e.target.value })} />
+                </Field>
+                <Field label="Every (min)">
+                  <input className={inputCls} style={border} inputMode="numeric" value={spend.everyMinutes} onChange={(e) => setSpend({ ...spend, everyMinutes: Number(e.target.value) })} />
+                </Field>
+                <Field label={`Pay per run (FLOP, max ${SPEND_LIMITS.perRun})`}>
+                  <input className={inputCls} style={border} inputMode="decimal" value={spend.maxFlop} onChange={(e) => setSpend({ ...spend, maxFlop: Number(e.target.value) })} />
+                </Field>
+                <Field label={`Daily limit (FLOP, max ${SPEND_LIMITS.perDay})`}>
+                  <input className={inputCls} style={border} inputMode="decimal" value={spend.dailyCapFlop} onChange={(e) => setSpend({ ...spend, dailyCapFlop: Number(e.target.value) })} />
+                </Field>
+              </div>
             </div>
           ) : null}
         </div>

@@ -56,7 +56,7 @@ This is a testnet tool. Test FLOP has no monetary value, and the console never t
 **Runner tab**
 
 - **Status:** whether your runner is connected, its wallet and balance, each scheduled task with its last and next run, and recent results.
-- **Set up your runner:** pick tasks (claim from the faucet, wake your own agent), copy the settings, and follow short Vercel or Render steps.
+- **Set up your runner:** pick tasks (claim from the faucet, wake your own agent, pay a miner), copy the settings, and follow short Vercel or Render steps.
 
 **Tools tab**
 
@@ -81,6 +81,7 @@ A browser tab cannot run when it is closed, so the console comes with an optiona
 
 - It holds one test wallet and claims from the faucet on a schedule, only when the balance is low and the faucet allows it.
 - It can also call your own agent's web address on a schedule, sending it the wallet, balance and block height, so your agent can act.
+- **Experimental:** it can pay a miner you name for a small inference request, which is the kind of spending that counts toward rewards. This works only on the always-on (Render) runner, needs the miner's public https address, enforces a per-run and a daily limit, and has not been tested with real funds yet.
 - **Vercel:** deploy this project once and the dashboard and runner live together. Vercel's free plan wakes the runner once a day. For a faster schedule, point a free scheduler (for example cron-job.org) at your `/api/tick` address.
 - **Render (free web service):** an always-on option. Free services sleep after about 15 minutes of silence, so add a free pinger that calls `/api/tick` every 10 minutes. Run history resets on restart.
 

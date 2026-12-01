@@ -23,7 +23,7 @@ export function normalizeRunnerUrl(input: string): string | null {
 
 export interface RunnerTaskStatus {
   id: string
-  type: 'claim' | 'webhook'
+  type: 'claim' | 'webhook' | 'spend'
   everyMinutes: number
   runs: number
   lastRunAt: number | null
@@ -99,7 +99,12 @@ export function useRunner(): RunnerState {
 export interface TaskPlan {
   claim: { enabled: boolean; everyMinutes: number; belowFlop: number }
   webhook: { enabled: boolean; everyMinutes: number; url: string }
+  spend?: { enabled: boolean; everyMinutes: number; miner: string; endpoint: string; model: string; maxFlop: number; dailyCapFlop: number }
 }
+
+export const SPEND_LIMITS = { perRun: 1, perDay: 5 } as const
+const SS58 = /^[1-9A-HJ-NP-Za-km-z]{46,50}$/
+const MODEL = /^[a-z0-9][a-z0-9._/-]{0,79}$/i
 
 /** Builds the RUNNER_TASKS value from the form. Returns the JSON text and any problems. */
 export function buildTasksJson(plan: TaskPlan): { json: string; problems: string[] } {
@@ -116,6 +121,16 @@ export function buildTasksJson(plan: TaskPlan): { json: string; problems: string
     const u = normalizeRunnerUrl(plan.webhook.url)
     if (!u) problems.push('The agent URL must be https (http only for localhost).')
     tasks.push({ id: 'agent', type: 'webhook', everyMinutes: plan.webhook.everyMinutes, url: plan.webhook.url.trim() })
+  }
+  const sp = plan.spend
+  if (sp?.enabled) {
+    if (!minutesOk(sp.everyMinutes)) problems.push('Payment interval must be a whole number of minutes from 1 to 10080.')
+    if (!SS58.test(sp.miner.trim())) problems.push('Pick a miner (a FLOP address).')
+    if (!normalizeRunnerUrl(sp.endpoint) || !sp.endpoint.trim().startsWith('https://')) problems.push('The miner endpoint must be an https address.')
+    if (!MODEL.test(sp.model.trim())) problems.push('Enter a model id such as qwen/qwen3-8b.')
+    if (!(sp.maxFlop > 0 && sp.maxFlop <= SPEND_LIMITS.perRun)) problems.push(`Payment per run must be above 0 and at most ${SPEND_LIMITS.perRun} FLOP.`)
+    if (!(sp.dailyCapFlop >= sp.maxFlop && sp.dailyCapFlop <= SPEND_LIMITS.perDay)) problems.push(`Daily limit must be at least the payment per run and at most ${SPEND_LIMITS.perDay} FLOP.`)
+    tasks.push({ id: 'spend', type: 'spend', everyMinutes: sp.everyMinutes, miner: sp.miner.trim(), endpoint: sp.endpoint.trim(), model: sp.model.trim(), maxFlop: sp.maxFlop, dailyCapFlop: sp.dailyCapFlop })
   }
   if (tasks.length === 0) problems.push('Turn on at least one task.')
   return { json: JSON.stringify(tasks), problems }
