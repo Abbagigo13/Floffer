@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { Runner } from './core.js'
+import { fetchVouchers, isAddress, type VoucherSummary } from './vouchers.js'
 
 const BASE_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
 
@@ -49,6 +50,27 @@ export async function handleTick(req: Request, runner: Runner, opts: HandlerOpti
     return json({ ok: true, at: Date.now(), ran: results })
   } finally {
     if (opts.closeAfter) await runner.close()
+  }
+}
+
+const voucherCache = new Map<string, { at: number; value: VoucherSummary }>()
+const VOUCHER_TTL_MS = 30_000
+const VOUCHER_CACHE_MAX = 200
+
+/** Public, read-only relay of an address's finalized voucher totals. Fixed upstream, strict address check. */
+export async function handleVouchers(req: Request, fetchImpl: typeof fetch = fetch, now: () => number = Date.now): Promise<Response> {
+  const cors = { 'Access-Control-Allow-Origin': '*' }
+  const address = new URL(req.url, 'http://localhost').searchParams.get('address') ?? ''
+  if (!isAddress(address)) return json({ ok: false, error: 'Pass a FLOP address as ?address=' }, 400, cors)
+  const hit = voucherCache.get(address)
+  if (hit && now() - hit.at < VOUCHER_TTL_MS) return json({ ok: true, ...hit.value }, 200, cors)
+  try {
+    const value = await fetchVouchers(address, fetchImpl, now())
+    if (voucherCache.size >= VOUCHER_CACHE_MAX) voucherCache.delete(voucherCache.keys().next().value as string)
+    voucherCache.set(address, { at: now(), value })
+    return json({ ok: true, ...value }, 200, cors)
+  } catch {
+    return json({ ok: false, error: 'Voucher history is unavailable right now' }, 502, cors)
   }
 }
 

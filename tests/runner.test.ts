@@ -6,7 +6,8 @@ import { DEFAULT_TASKS, loadConfig, parseTasks } from '../server/config'
 import { MemoryStore, Runner, type Deps } from '../server/core'
 import { SpendError, type SpendFn } from '../server/spend'
 import { NETWORK, claimMessage, flopToRaw, formatFlop } from '../server/flop'
-import { handleStatus, handleTick, isAuthorized } from '../server/http'
+import { handleStatus, handleTick, handleVouchers, isAuthorized } from '../server/http'
+import { parseVouchers } from '../server/vouchers'
 
 const ONE = 10n ** 18n
 const MIN = 60_000
@@ -387,5 +388,55 @@ describe('spend task', () => {
     const text = JSON.stringify(await h.runner.status())
     expect(text).not.toContain('secret prompt text')
     expect(text).not.toContain('miner.example')
+  })
+})
+
+describe('voucher relay', () => {
+  const ADDR = '5GbWpYDM2ueXcYUABGguR6gKD9kuRRJVbWRTKhCK2WCLdRvP'
+  const body = (streams: unknown[], extra: Record<string, unknown> = {}) => ({ address: ADDR, head: 'finalized', finalizedBlock: 591562, streams, recent: [], ...extra })
+
+  test('sums units by source and keeps big numbers exact', () => {
+    const v = parseVouchers(ADDR, body([{ instrument: 'a', source: 'Agent', totalUnits: '9007199254740993' }, { instrument: 'b', source: 'Agent', totalUnits: '7' }, { instrument: 'c', source: 'MinerBlockReward', totalUnits: '5' }]), 1)
+    expect(v.agent).toBe('9007199254741000')
+    expect(v.minerBlockReward).toBe('5')
+    expect(v.minerInferenceFee).toBe('0')
+  })
+
+  test('refuses anything unexpected', () => {
+    expect(() => parseVouchers(ADDR, body([], { head: 'best' }), 1)).toThrow()
+    expect(() => parseVouchers(ADDR, body([], { address: '5Other' }), 1)).toThrow()
+    expect(() => parseVouchers(ADDR, body([{ source: 'Hacker', totalUnits: '1' }]), 1)).toThrow()
+    expect(() => parseVouchers(ADDR, body([{ source: 'Agent', totalUnits: '-1' }]), 1)).toThrow()
+    expect(() => parseVouchers(ADDR, null, 1)).toThrow()
+  })
+
+  test('the relay validates the address, uses a fixed upstream and caches briefly', async () => {
+    let calls = 0
+    let seen = ''
+    const fake = ((url: RequestInfo | URL) => {
+      calls++
+      seen = String(url)
+      return Promise.resolve(new Response(JSON.stringify(body([{ instrument: 'a', source: 'Agent', totalUnits: '3' }])), { status: 200 }))
+    }) as typeof fetch
+    const bad = await handleVouchers(new Request('http://x/api/vouchers?address=../../etc/passwd'), fake)
+    expect(bad.status).toBe(400)
+    expect(calls).toBe(0)
+
+    const req = () => new Request(`http://x/api/vouchers?address=${ADDR}`)
+    const ok = await handleVouchers(req(), fake, () => 1000)
+    expect(ok.status).toBe(200)
+    expect(((await ok.json()) as { agent: string }).agent).toBe('3')
+    expect(seen.startsWith('https://testnet.flopscan.io/api/accounts/')).toBe(true)
+    await handleVouchers(req(), fake, () => 2000)
+    expect(calls).toBe(1)
+    await handleVouchers(req(), fake, () => 40_000)
+    expect(calls).toBe(2)
+  })
+
+  test('an upstream failure becomes a clean 502', async () => {
+    const down = (() => Promise.reject(new Error('boom'))) as typeof fetch
+    const res = await handleVouchers(new Request('http://x/api/vouchers?address=5HKhN9Bf3TmMNDd6LCjRx755kAFWjNAeG9ceNqaXuyGnqUW2'), down)
+    expect(res.status).toBe(502)
+    expect(JSON.stringify(await res.json())).not.toContain('boom')
   })
 })

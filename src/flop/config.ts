@@ -14,6 +14,7 @@ export const FLOP = {
   docs: 'https://docs.flop.network',
   llms: 'https://flop.network/llms.txt',
   testnetPage: 'https://flop.finance/testnet/',
+  chat: 'https://chat.flop.network/?mode=agent',
 } as const
 
 export const explorerAccountUrl = (address: string) => `${FLOP.explorer}/account/${address}`

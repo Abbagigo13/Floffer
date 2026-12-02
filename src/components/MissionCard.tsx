@@ -1,4 +1,6 @@
-import { Check, Circle } from 'lucide-react'
+import { Check, Circle, ExternalLink, Ticket } from 'lucide-react'
+import { FLOP } from '@/flop/config'
+import type { VoucherState } from '@/flop/vouchers'
 import type { AccountState } from '@/flop/chain'
 import type { AgentApi } from '@/flop/useAgent'
 import { Card } from './ui'
@@ -9,7 +11,9 @@ interface Step {
   done: boolean
 }
 
-export function MissionCard({ agent, account }: { agent: AgentApi; account: AccountState | null }) {
+const grouped = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+
+export function MissionCard({ agent, account, vouchers }: { agent: AgentApi; account: AccountState | null; vouchers: VoucherState }) {
   const funded = !!account && account.free > 0n
   const transacted = !!account && account.nonce > 0
   const steps: Step[] = [
@@ -47,9 +51,31 @@ export function MissionCard({ agent, account }: { agent: AgentApi; account: Acco
           <li>Validators: a fixed grant per seat.</li>
           <li>Only work done after the switch counts. Earning runs for up to 90 days.</li>
         </ul>
-        <p className="mt-2 text-xs text-pretty" style={{ color: 'var(--subtle)' }}>
-          This dashboard cannot read your voucher balance. The FLOP docs I read still listed the activation block as unannounced, so confirm the exact block with Flop Labs before relying on it.
-        </p>
+      </div>
+
+      <div className="inner mt-4 p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="label flex items-center gap-1.5"><Ticket size={13} /> Vouchers earned</span>
+          <span className="text-xs" style={{ color: 'var(--subtle)' }}>finalized only</span>
+        </div>
+        {vouchers.phase === 'ready' && vouchers.totals ? (
+          <>
+            <div className="display mt-1 text-3xl font-semibold tabular-nums">{grouped(vouchers.totals.agent)}</div>
+            <div className="text-xs" style={{ color: 'var(--subtle)' }}>Agent vouchers at block {vouchers.totals.finalizedBlock.toLocaleString('en-US')}</div>
+            {vouchers.totals.minerBlockReward !== '0' || vouchers.totals.minerInferenceFee !== '0' ? (
+              <div className="mt-1 text-xs tabular-nums" style={{ color: 'var(--muted)' }}>
+                Miner: {grouped(vouchers.totals.minerBlockReward)} block rewards, {grouped(vouchers.totals.minerInferenceFee)} inference fees
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="mt-1 text-xs text-pretty" style={{ color: 'var(--subtle)' }}>
+            {!agent.wallet ? 'Create or watch a wallet to see its vouchers.' : vouchers.phase === 'loading' ? 'Reading from FLOPScan…' : 'Could not read vouchers. This needs the runner backend (the Vercel deployment has it).'}
+          </p>
+        )}
+        <a className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--accent)' }} href={FLOP.chat} target="_blank" rel="noopener noreferrer">
+          Pay for inference in FLOP Chat (Agent mode) <ExternalLink size={13} />
+        </a>
       </div>
     </Card>
   )

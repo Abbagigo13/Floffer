@@ -46,6 +46,7 @@ server/                   runner backend (self-contained, no imports from src/)
   config.ts               RUNNER_TASKS parsing and validation, env loading
   chain.ts                RPC client and sr25519 signer (lazy polkadot-js)
   core.ts                 Runner: tasks, schedule, claim, webhook and spend logic, public status
+  vouchers.ts             FLOPScan voucher relay (parse, validate, sum by source)
   spend.ts                pays a named miner via @flop-labs/sdk runDirectSession (optional install, Docker only)
   http.ts                 status, tick (bearer auth), health handlers (Web Request/Response)
   instance.ts             singleton runner, optional file state store
@@ -103,7 +104,7 @@ bun run build      # vite build (do not leave dist/ behind)
 
 - **No multi-wallet fleet.** FLOP scores wallets under common control as one participant, so splitting activity earns nothing. The watchlist is read-only by design.
 - **Backend is optional.** The dashboard works alone. The runner holds a signing phrase in a host environment variable, so it is for test wallets only.
-- **Voucher balance is not shown.** No public read path was found. Do not fake it.
+- **Vouchers are read through the backend.** FLOPScan's `/api/accounts/<address>/vouchers` has no CORS, so `server/vouchers.ts` relays it at `/api/vouchers` (fixed upstream, strict address check, 30 s cache, strict response validation). Show finalized values only and never fake a number.
 - **Testnet only.** No mainnet config, RPC or deploy steps.
 - **Recovery phrase is stored in plain text** in local storage (documented in SECURITY.md). If you add encryption, keep backup and restore working and update the docs.
 

@@ -7,6 +7,7 @@ import { flopAgentDid } from '@/flop/did'
 import { formatFlop } from '@/flop/format'
 import { useMarket, useShortlist } from '@/flop/market'
 import { useRunner } from '@/flop/runner'
+import { useVouchers } from '@/flop/vouchers'
 import { useOnchainAgents } from '@/flop/identity'
 import { KEYS, lsRead, lsWrite } from '@/flop/storage'
 import { useAgent } from '@/flop/useAgent'
@@ -58,6 +59,7 @@ export default function App() {
   const market = useMarket()
   const shortlist = useShortlist()
   const runner = useRunner()
+  const vouchers = useVouchers(agent.wallet?.address ?? null, runner.url)
   const [tab, setTabState] = useState<TabId>(() => {
     const saved = lsRead<string>(KEYS.tab, 'overview')
     return TABS.some((t) => t.id === saved) ? (saved as TabId) : 'overview'
@@ -100,7 +102,7 @@ export default function App() {
         <div className="grid gap-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
           <div className="space-y-5 lg:sticky lg:top-6 lg:self-start">
             <AgentCard agent={agent} account={account} loading={loading} faucet={faucet} />
-            <MissionCard agent={agent} account={account} />
+            <MissionCard agent={agent} account={account} vouchers={vouchers} />
           </div>
           <div className="space-y-5">
             <Tabs tabs={TABS} value={tab} onChange={setTab} />

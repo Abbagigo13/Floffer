@@ -32,7 +32,7 @@ This is a testnet tool. Test FLOP has no monetary value, and the console never t
 **Left column (always visible)**
 
 - **Your agent:** your wallet address, live FLOP balance, faucet claim button with a countdown, and the auto-claim switch. You can also watch an address you already own, or restore a wallet from its recovery phrase.
-- **Agent mission:** a short checklist (wallet ready, funded, has sent a transaction) plus the voucher rules Flop Labs announced.
+- **Agent mission:** a short checklist (wallet ready, funded, has sent a transaction), the voucher rules Flop Labs announced, and your wallet's **live voucher totals** (agent vouchers, plus miner rewards if any). It links to [FLOP Chat](https://chat.flop.network/?mode=agent) in Agent mode, where you can pay for inference from your own wallet.
 
 **Overview tab**
 
@@ -90,7 +90,7 @@ The Runner tab walks you through both, with the settings to copy.
 ## Good to know
 
 - Your wallet and recovery phrase live in this browser's local storage. Use a dedicated test wallet, export a backup, and never reuse the phrase elsewhere. See [SECURITY.md](SECURITY.md).
-- The console cannot read your voucher balance. Check Flop Labs' announcements for the exact point at which earning starts.
+- Voucher totals come from FLOPScan through the runner backend and show finalized values only. They can lag a few minutes behind a payment. Without the backend (a standalone dashboard) the card says it cannot read them.
 - Testnets can reset. Balances and registrations may disappear.
 
 ## Project documents

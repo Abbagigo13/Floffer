@@ -37,6 +37,9 @@ The runner is a small server you host (Vercel functions, or a Docker service on 
 - Claims never loop: after a refusal the runner waits for the faucet's `Retry-After` time, and a claim without a final result is retried with the same nonce.
 - Concurrent ticks share one run, and each webhook call times out after 10 seconds.
 
+**The voucher relay**
+- `/api/vouchers?address=` is public and read-only. It only accepts a well-formed FLOP address, always calls the same FLOPScan host, refuses redirects, validates the reply, and caches for 30 seconds. It is not an open proxy.
+
 **The payment task (`spend`) moves money**
 - It pays a miner an escrow, and a cooperative settlement pays the miner all of it with no refund of unused capacity. Treat every run as a payment.
 - Hard limits, enforced by the runner and not just the form: at most 1 FLOP per run and 5 FLOP per UTC day. The amount is counted against the daily limit before the attempt, so a crash cannot exceed it. It is given back only when nothing was opened on chain. A timeout is counted as spent.

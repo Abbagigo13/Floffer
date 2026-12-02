@@ -1,7 +1,7 @@
 // Long-running runner for local use and Render (Docker). Works under Bun or Node.
 //   bun run server
 import { createServer } from 'node:http'
-import { handleHealth, handleStatus, handleTick, json } from './http.js'
+import { handleHealth, handleStatus, handleTick, handleVouchers, json } from './http.js'
 import { getRunner } from './instance.js'
 
 const port = Number(process.env.PORT) || 3001
@@ -14,6 +14,7 @@ async function route(req: Request): Promise<Response> {
   const { pathname } = new URL(req.url)
   if (pathname === '/healthz') return handleHealth()
   if (pathname === '/api/status' && req.method === 'GET') return handleStatus(runner)
+  if (pathname === '/api/vouchers' && req.method === 'GET') return handleVouchers(req)
   if (pathname === '/api/tick' && (req.method === 'GET' || req.method === 'POST')) return handleTick(req, runner)
   return json({ ok: false, error: 'Not found' }, 404)
 }
