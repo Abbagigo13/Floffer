@@ -87,7 +87,7 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
       const maxFlop = Number(t.maxFlop ?? 0.01)
       const dailyCapFlop = Number(t.dailyCapFlop ?? maxFlop * 2)
       if (!SS58.test(miner)) return void errors.push(`${label}: miner must be a FLOP address`)
-      if (!isAllowedWebhook(endpoint)) return void errors.push(`${label}: endpoint must be the miner's https address`)
+      if (endpoint && !isAllowedWebhook(endpoint)) return void errors.push(`${label}: endpoint must be the miner's https address (or leave it out to use the FLOP Chat relay)`)
       if (!MODEL.test(model)) return void errors.push(`${label}: model must be a model id such as qwen/qwen3-8b`)
       if (prompt.length > 500) return void errors.push(`${label}: prompt must be 500 characters or fewer`)
       if (!(maxFlop > 0 && maxFlop <= MAX_SPEND_PER_RUN_FLOP)) return void errors.push(`${label}: maxFlop must be above 0 and at most ${MAX_SPEND_PER_RUN_FLOP}`)

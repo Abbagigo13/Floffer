@@ -302,6 +302,7 @@ describe('spend task config', () => {
     const bad = (extra: Record<string, unknown>) => parseTasks(spendTask(extra)).errors.length
     expect(bad({ miner: 'not-an-address' })).toBe(1)
     expect(bad({ endpoint: 'http://miner.example' })).toBe(1)
+    expect(bad({ endpoint: '' })).toBe(0)
     expect(bad({ endpoint: 'https://u:p@miner.example' })).toBe(1)
     expect(bad({ model: 'bad model!' })).toBe(1)
     expect(bad({ maxFlop: 0 })).toBe(1)

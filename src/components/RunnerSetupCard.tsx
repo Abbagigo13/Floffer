@@ -104,13 +104,13 @@ export function RunnerSetupCard({ runner, shortlist }: { runner: RunnerState; sh
           {spend.enabled ? (
             <div className="space-y-3">
               <p className="text-xs text-pretty" style={{ color: 'var(--warn)' }}>
-                Experimental and untested with real funds. Each run commits the full amount below to the miner as a payment, with no refund of unused capacity. It only works on the always-on (Render) runner, and the miner must expose a public https session endpoint.
+                Experimental and not yet confirmed with a funded wallet. Each run commits the full amount below to the miner as a payment, with no refund of unused capacity. It only works on the always-on (Render) runner.
               </p>
               <Field label="Miner address" hint={shortlist.miners.length ? 'Prefilled from your Market shortlist.' : 'Star a miner in the Market tab to prefill this.'}>
                 <input className={`${inputCls} mono`} style={border} value={spend.miner} onChange={(e) => setSpend({ ...spend, miner: e.target.value })} spellCheck={false} />
               </Field>
-              <Field label="Miner endpoint" hint="The miner's public https session address. Ask the miner's operator.">
-                <input className={inputCls} style={border} value={spend.endpoint} placeholder="https://miner.example.com" onChange={(e) => setSpend({ ...spend, endpoint: e.target.value })} />
+              <Field label="Miner endpoint (optional)" hint="Leave empty to reach the miner through FLOP Chat's relay, the way its wallet payments do. Only fill in a miner's own public https address.">
+                <input className={inputCls} style={border} value={spend.endpoint} placeholder="empty = FLOP Chat relay" onChange={(e) => setSpend({ ...spend, endpoint: e.target.value })} />
               </Field>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Model">

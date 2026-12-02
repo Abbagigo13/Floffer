@@ -144,6 +144,9 @@ describe('runner client helpers', () => {
     const ok = buildTasksJson({ ...base, spend })
     expect(ok.problems).toEqual([])
     expect(JSON.parse(ok.json)[0]).toMatchObject({ id: 'spend', type: 'spend', maxFlop: 0.01, dailyCapFlop: 0.02 })
+    const relay = buildTasksJson({ ...base, spend: { ...spend, endpoint: '' } })
+    expect(relay.problems).toEqual([])
+    expect(JSON.parse(relay.json)[0]).not.toHaveProperty('endpoint')
     for (const bad of [{ miner: 'nope' }, { endpoint: 'http://miner.example' }, { model: 'a b' }, { maxFlop: 2 }, { maxFlop: 0 }, { dailyCapFlop: 0.001 }, { dailyCapFlop: 9 }]) {
       expect(buildTasksJson({ ...base, spend: { ...spend, ...bad } }).problems.length).toBeGreaterThan(0)
     }

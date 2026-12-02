@@ -16,7 +16,7 @@ Runs lint, then the TypeScript typecheck. Both must report zero errors. The lint
 bun run test
 ```
 
-84 tests, under a second, no network needed.
+92 tests, under a second, no network needed.
 
 | File | What it covers |
 | --- | --- |
@@ -126,9 +126,9 @@ curl -s -H 'Authorization: Bearer local-test-secret-123456' 'localhost:3001/api/
 
 ### Runner payment task (needs a funded wallet and a reachable miner)
 Not covered by automated tests against a real chain. Do this once, with the smallest amount, before trusting it:
-- [ ] Get the miner's address and its public https session address from its operator, and a model id it serves.
+- [ ] Pick a miner and model the relay currently carries: `curl -s https://chat.flop.network/api/miner-relay` lists live `model` and `miner` pairs. (Or get a miner's own public https address from its operator.)
 - [ ] Pay by hand first with the CLI: `flop --network testnet --keystore wallet.json --password-env FLOP_PW session run --miner <addr> --endpoint <https url> --model <id> --prompt 'Reply OK.' --max-flop 0.01 --json`. Confirm it settles.
-- [ ] On the always-on runner set a `spend` task with `maxFlop` 0.01 and `dailyCapFlop` 0.02, then call `/api/tick?force=1`. The status shows "Paid …" and the wallet balance drops by about 0.01 plus a small fee.
+- [ ] On the always-on runner set a `spend` task (leave `endpoint` empty to use the relay) with `maxFlop` 0.01 and `dailyCapFlop` 0.02, then call `/api/tick?force=1`. The status shows "Paid …" and the wallet balance drops by about 0.01 plus a small fee.
 - [ ] Force two more ticks: the third run reports "Daily spend limit reached".
 - [ ] Point the task at a wrong endpoint: it reports "Could not pay" and the daily total is not used up.
 - [ ] Try it on Vercel: the task reports that it needs the always-on runner and spends nothing.

@@ -1,8 +1,10 @@
 import type { ChainClient, Signer } from './chain.js'
+import { MAILBOX_URL, listRoutes, pickRoute, startForwarder } from './relay.js'
 
 export interface SpendArgs {
   signer: Signer
   miner: string
+  /** The miner's own https address. When empty, FLOP Chat's relay carries the session instead. */
   endpoint: string
   model: string
   prompt: string
@@ -27,6 +29,18 @@ export class SpendError extends Error {
   }
 }
 
+/**
+ * The SDK reports a half-finished payment in different ways: an error object with `channelId`, or only a message such as
+ * "offer open outcome unknown ... (channel 0x...)". Any sign that a channel was involved, or that the outcome is unknown,
+ * must keep the amount counted as spent. Only an error with neither is treated as "nothing happened".
+ */
+export function classifySdkError(e: unknown): { message: string; channelId?: string; uncertain: boolean } {
+  const message = e instanceof Error ? e.message : 'Payment failed'
+  const prop = (e as { channelId?: unknown } | null)?.channelId
+  const channelId = typeof prop === 'string' ? prop : /channel (0x[0-9a-fA-F]{16,64})/.exec(message)?.[1]
+  return { message, channelId, uncertain: !!channelId || /outcome unknown|reconcile|in flight|may have/i.test(message) }
+}
+
 export type SpendFn = (args: SpendArgs) => Promise<SpendOutcome>
 
 interface DirectSessionLike {
@@ -47,6 +61,20 @@ export function createSpender(chain: ChainClient): SpendFn {
     } catch {
       throw new SpendError('Paying miners needs the always-on runner (Docker). The FLOP SDK is not installed on this host.')
     }
+    // No endpoint given: route through FLOP Chat's relay, the same way its wallet-paid mode does.
+    let endpoint = args.endpoint
+    let forwarder: Awaited<ReturnType<typeof startForwarder>> | null = null
+    if (!endpoint) {
+      let route
+      try {
+        route = pickRoute(await listRoutes(fetch, Date.now()), args.model, args.miner)
+      } catch (e) {
+        throw new SpendError(e instanceof Error ? e.message : 'The miner relay is unavailable')
+      }
+      if (!route) throw new SpendError('The relay has no live route for that miner and model right now')
+      forwarder = await startForwarder(args.miner, fetch)
+      endpoint = forwarder.url
+    }
     const TIMEOUT_MS = 120_000
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
@@ -55,25 +83,27 @@ export function createSpender(chain: ChainClient): SpendFn {
     try {
       const result = await Promise.race([
         sdk.runDirectSession({
-        api: await chain.rawApi(),
-        signer: args.signer.pair,
-        miner: args.miner,
-        model: args.model,
-        prompt: args.prompt,
-        endpoint: args.endpoint,
-        maxFlop: args.maxFlopRaw,
-        maxTokens: 64,
-        via: 'auto',
+          api: await chain.rawApi(),
+          signer: args.signer.pair,
+          miner: args.miner,
+          model: args.model,
+          prompt: args.prompt,
+          endpoint,
+          indexerUrl: MAILBOX_URL,
+          maxFlop: args.maxFlopRaw,
+          maxTokens: 64,
+          via: 'auto',
         }),
         timeout,
       ])
       return { channelId: result.channelId, turns: result.receipts.length }
     } catch (e) {
       if (e instanceof SpendError) throw e
-      const channelId = (e as { channelId?: unknown }).channelId
-      throw new SpendError(e instanceof Error ? e.message : 'Payment failed', typeof channelId === 'string' ? channelId : undefined)
+      const c = classifySdkError(e)
+      throw new SpendError(c.message, c.channelId, c.uncertain)
     } finally {
       clearTimeout(timer)
+      await forwarder?.close()
     }
   }
 }
