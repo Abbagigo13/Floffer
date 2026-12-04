@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { classifySdkError } from '../server/spend'
+import { affordabilityProblem, classifySdkError } from '../server/spend'
 import { RELAY_ORIGIN, listRoutes, pickRoute, startForwarder, type Forwarder } from '../server/relay'
 
 const MINER = '5EcftwcUExTmYBB7F7JF2tqiTXhaxmcq6HKogjMRd42S5cvx'
@@ -98,5 +98,38 @@ describe('payment error classification', () => {
     const c = classifySdkError(new Error('miner /session/info → 502'))
     expect(c).toEqual({ message: 'miner /session/info → 502', channelId: undefined, uncertain: false })
     expect(classifySdkError('weird').uncertain).toBe(false)
+  })
+})
+
+describe('fee affordability and rejected submissions', () => {
+  const ONE = 10n ** 18n
+
+  test('stops before submitting when the fee plus payment exceed the balance', () => {
+    const msg = affordabilityProblem(ONE, ONE / 100n, (645n * ONE) / 100n)
+    expect(msg).toContain('6.45')
+    expect(msg).toContain('Nothing was submitted')
+    expect(affordabilityProblem(10n * ONE, ONE / 100n, (645n * ONE) / 100n)).toBeNull()
+  })
+
+  test('keeps a 20 percent margin over the quoted fee', () => {
+    const fee = 5n * ONE
+    expect(affordabilityProblem(6n * ONE, 0n, fee)).toBeNull()
+    expect(affordabilityProblem(6n * ONE - 1n, 0n, fee)).not.toBeNull()
+  })
+
+  test('a node rejection for fees is certain: nothing was submitted, so the amount is released', () => {
+    const e = Object.assign(new Error('open submission outcome unknown; retain the original intent and reconcile before retrying'), {
+      channelId: '0x6fde230e2eca2b24afa94b674c679b1668b843bcc48686644b168b1fb28',
+      cause: new Error('1010: Invalid Transaction: Inability to pay some fees , e.g. account balance too low'),
+    })
+    const c = classifySdkError(e)
+    expect(c.uncertain).toBe(false)
+    expect(c.channelId).toBeUndefined()
+    expect(c.message).toContain('Nothing was submitted')
+  })
+
+  test('without that cause an unknown outcome still counts as spent', () => {
+    const e = Object.assign(new Error('open submission outcome unknown (channel 0xabcdef0123456789abcd)'), { cause: new Error('connection reset') })
+    expect(classifySdkError(e).uncertain).toBe(true)
   })
 })

@@ -1,4 +1,5 @@
 import type { ChainClient, Signer } from './chain.js'
+import { formatFlop } from './flop.js'
 import { MAILBOX_URL, listRoutes, pickRoute, startForwarder } from './relay.js'
 
 export interface SpendArgs {
@@ -36,9 +37,25 @@ export class SpendError extends Error {
  */
 export function classifySdkError(e: unknown): { message: string; channelId?: string; uncertain: boolean } {
   const message = e instanceof Error ? e.message : 'Payment failed'
+  // The node refused the transaction before it entered the pool (cannot pay fees, bad signature, ...). Nothing was submitted.
+  const cause = (e as { cause?: unknown } | null)?.cause
+  const causeText = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
+  if (/\b10\d\d\b.*(Invalid Transaction|Inability to pay|balance too low)|Inability to pay some fees/i.test(causeText)) {
+    return { message: /Inability to pay|balance too low/i.test(causeText) ? 'The wallet cannot cover the network fee for opening a payment channel. Nothing was submitted.' : 'The node refused the payment transaction. Nothing was submitted.', uncertain: false }
+  }
   const prop = (e as { channelId?: unknown } | null)?.channelId
   const channelId = typeof prop === 'string' ? prop : /channel (0x[0-9a-fA-F]{16,64})/.exec(message)?.[1]
   return { message, channelId, uncertain: !!channelId || /outcome unknown|reconcile|in flight|may have/i.test(message) }
+}
+
+/**
+ * Network fees move with load (a congestion multiplier), and opening a channel costs several times a transfer.
+ * Returns a plain message when the wallet cannot cover escrow plus fee, or null when it can.
+ */
+export function affordabilityProblem(free: bigint, escrow: bigint, fee: bigint): string | null {
+  const need = escrow + fee + fee / 5n
+  if (free >= need) return null
+  return `Opening a payment channel costs about ${formatFlop(fee, 2)} FLOP in network fees right now (plus the ${formatFlop(escrow, 4)} FLOP payment), and this wallet has ${formatFlop(free, 2)}. Nothing was submitted.`
 }
 
 export type SpendFn = (args: SpendArgs) => Promise<SpendOutcome>
@@ -90,6 +107,16 @@ export function createSpender(chain: ChainClient): SpendFn {
           prompt: args.prompt,
           endpoint,
           indexerUrl: MAILBOX_URL,
+          // Runs before anything is submitted: price the exact opening call and stop if the wallet cannot cover it.
+          beforeOpen: async (method: string, callArgs: unknown[]) => {
+            const api = await chain.rawApi()
+            const address = args.signer.address
+            const ex = (api.tx.computeChannel as unknown as Record<string, (...a: unknown[]) => { paymentInfo(a: string): Promise<{ partialFee: { toBigInt(): bigint } }> }>)[method](...callArgs)
+            const [info, account] = await Promise.all([ex.paymentInfo(address), api.query.system.account(address)])
+            const free = (account as unknown as { data: { free: { toBigInt(): bigint } } }).data.free.toBigInt()
+            const problem = affordabilityProblem(free, args.maxFlopRaw, info.partialFee.toBigInt())
+            if (problem) throw new SpendError(problem)
+          },
           maxFlop: args.maxFlopRaw,
           maxTokens: 64,
           via: 'auto',

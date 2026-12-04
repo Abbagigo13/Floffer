@@ -43,7 +43,7 @@ The runner is a small server you host (Vercel functions, or a Docker service on 
 **The payment task (`spend`) moves money**
 - It pays a miner an escrow, and a cooperative settlement pays the miner all of it with no refund of unused capacity. Treat every run as a payment.
 - Hard limits, enforced by the runner and not just the form: at most 1 FLOP per run and 5 FLOP per UTC day. The amount is counted against the daily limit before the attempt, so a crash cannot exceed it. It is given back only when nothing was opened on chain. A timeout is counted as spent.
-- It needs balance for the escrow plus a fee reserve, and it checks the chain identity before signing.
+- It needs balance for the escrow plus the network fee. Opening a channel can cost several FLOP when the network is busy, so before submitting anything the runner prices the exact transaction and stops if the wallet cannot cover it. It also checks the chain identity before signing.
 - With no endpoint set, session traffic goes through FLOP Chat's hosted relay (`chat.flop.network`), through a loopback forwarder inside the runner that carries one miner and one path shape only and never forwards cookies or origin headers. You are trusting that relay to deliver your requests honestly. It cannot take more than the escrow you set, but it can refuse service or change without notice. If you give a miner's own https endpoint instead, you trust that miner's server.
 - Pay only miners you trust, and check the address on FLOPScan.
 - It has not been tested with real funds. Start with the smallest amount.
