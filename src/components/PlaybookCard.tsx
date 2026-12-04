@@ -32,7 +32,8 @@ DAILY ROUTINE
    (sr25519 key of the agent address, nonce = canonical decimal, e.g. millisecond clock).
 4. POST ${FLOP.faucet}/v1/testnet/agent-claims  {"address","nonce","signature":"0x..."}
    Reuse the same nonce only if the last result was not final. Never retry refusals in a loop; respect Retry-After.
-5. Spend the grant: pay an independent miner for inference (only settled inference payments in the scored phase can earn vouchers).${prefs.length ? `\n${prefs.join('\n')}` : ''}
+5. To test your agent for free first, get an API key at https://broker.testnet.flop.network (OpenAI-compatible base URL https://broker.testnet.flop.network/v1, one key per 24 hours, no wallet). Free usage does not earn vouchers.
+6. Spend the grant: pay an independent miner for inference (only settled inference payments in the scored phase can earn vouchers).${prefs.length ? `\n${prefs.join('\n')}` : ''}
 6. Report back: balance, nonce, tx hashes, and anything refused.
 
 RULES

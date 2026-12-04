@@ -87,6 +87,10 @@ A browser tab cannot run when it is closed, so the console comes with an optiona
 
 The Runner tab walks you through both, with the settings to copy.
 
+## Trying the network for free
+
+Flop Labs now offers free inference at [broker.testnet.flop.network](https://broker.testnet.flop.network): get one API key per 24 hours, no wallet or payment, and use it with any OpenAI-style client. It is for trying things out and **does not earn vouchers**. Vouchers still need a settled, wallet-paid request (for example in FLOP Chat). The faucet is not down: claims are limited on purpose to keep bots out and the daily limit was raised, so keep trying. The runner does this for you.
+
 ## Good to know
 
 - Your wallet and recovery phrase live in this browser's local storage. Use a dedicated test wallet, export a backup, and never reuse the phrase elsewhere. See [SECURITY.md](SECURITY.md).

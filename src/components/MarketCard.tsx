@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ChevronDown, ExternalLink, RefreshCw, Star } from 'lucide-react'
-import { explorerAccountUrl } from '@/flop/config'
+import { FLOP, explorerAccountUrl } from '@/flop/config'
 import { shortAddress, timeAgo } from '@/flop/format'
 import { buildMinerIndex, formatPrice, pricePer1M, priceRange, type MarketModel, type MarketState, type Shortlist } from '@/flop/market'
 import { Card, CopyButton, Stat } from './ui'
@@ -111,6 +111,13 @@ export function MarketCard({ market, shortlist, toggleMiner, setModel }: Props) 
           <Stat label="Models" value={market.models.length || '—'} />
           <Stat label="Miners quoting" value={miners.length || '—'} />
           <Stat label="Capacity" value={capacity ? `${(capacity / 1_000_000).toFixed(1)}M` : '—'} sub="tokens / min" />
+        </div>
+        <div className="inner mt-4 p-3.5 text-sm text-pretty" style={{ color: 'var(--muted)' }}>
+          <span className="font-semibold" style={{ color: 'var(--ink)' }}>Just want to try the network?</span> Get a free API key at{' '}
+          <a className="underline" style={{ color: 'var(--accent)' }} href={FLOP.broker} target="_blank" rel="noopener noreferrer">
+            broker.testnet.flop.network
+          </a>
+          . No wallet or payment needed, one key per 24 hours. Free usage is for trying things out and does not earn vouchers.
         </div>
         <p className="mt-3 text-xs" style={{ color: 'var(--subtle)' }}>
           {market.error ? `Could not load the market: ${market.error}` : market.updatedAt ? `Updated ${timeAgo(market.updatedAt)}. Prices are quotes in FLOP and carry no dollar value on testnet.` : 'Loading…'}

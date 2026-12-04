@@ -55,6 +55,10 @@ export function FaucetCard({ faucet }: { faucet: FaucetState }) {
         <span>Validator sponsorship: {sponsor?.validator?.status?.replace(/_/g, ' ') ?? '—'}</span>
       </div>
 
+      <p className="mt-3 text-xs text-pretty" style={{ color: 'var(--muted)' }}>
+        Claims are limited on purpose to keep bots out, so a refusal is normal. The daily limit was raised this week. The runner keeps retrying on its own, so keep trying.
+      </p>
+
       {f?.agent?.rolloverRequiresSpend ? (
         <p className="mt-3 text-xs text-pretty" style={{ color: 'var(--muted)' }}>
           Repeat grants may require your agent to have spent the previous one on compute.
