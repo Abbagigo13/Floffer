@@ -46,6 +46,24 @@ export function NetworkCard({ chain }: { chain: ChainState }) {
         <Stat label="Open channels" value={n(chain.stats.activeChannels)} sub="Reserved compute" />
       </div>
 
+      {chain.stats.feeMultiplier !== undefined ? (
+        <div className="inner mt-3 flex items-start justify-between gap-3 p-3.5 text-sm">
+          <div>
+            <div className="label">Network fee level</div>
+            <div className="mt-0.5 text-xs text-pretty" style={{ color: 'var(--muted)' }}>
+              {chain.stats.feeMultiplier > 20
+                ? 'Very busy. Opening a payment channel can cost several FLOP, more than a starter grant. Paying a miner may have to wait.'
+                : chain.stats.feeMultiplier > 3
+                  ? 'Busy. Fees are above normal.'
+                  : 'Normal. Fees are low.'}
+            </div>
+          </div>
+          <div className="display shrink-0 text-2xl font-semibold tabular-nums" style={{ color: chain.stats.feeMultiplier > 20 ? 'var(--warn)' : 'var(--ink)' }}>
+            {chain.stats.feeMultiplier >= 10 ? Math.round(chain.stats.feeMultiplier) : chain.stats.feeMultiplier.toFixed(1)}x
+          </div>
+        </div>
+      ) : null}
+
       <div
         className="mt-4 flex items-start gap-2.5 rounded-xl p-3 text-sm"
         style={{ background: 'rgba(255,255,255,0.05)', color: chain.genesisOk === false ? 'var(--danger)' : 'var(--muted)' }}

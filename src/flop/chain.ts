@@ -33,6 +33,8 @@ export interface NetworkStats {
   agentWallets?: number
   activeGrants?: number
   activeChannels?: number
+  /** Congestion multiplier on transaction fees. 1 is normal. */
+  feeMultiplier?: number
 }
 
 export interface ChainState {
@@ -70,15 +72,26 @@ async function readStats(api: ApiPromise): Promise<NetworkStats> {
       return undefined
     }
   }
-  const [v, miners, models, agentWallets, activeGrants, activeChannels] = await Promise.all([
+  const fee = async () => {
+    try {
+      const raw = await q.transactionPayment?.nextFeeMultiplier?.()
+      if (!raw) return undefined
+      const x = Number(BigInt(raw.toString()) / 10n ** 15n) / 1000
+      return Number.isFinite(x) ? x : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const [v, miners, models, agentWallets, activeGrants, activeChannels, feeMultiplier] = await Promise.all([
     validators(),
     num('minerStaking', 'totalMiners'),
     num('modelRegistry', 'modelCount'),
     num('agentWallet', 'walletCount'),
     num('airdropVesting', 'activeGrantCount'),
     num('computeChannel', 'activeReservationCount'),
+    fee(),
   ])
-  return { validators: v, miners, models, agentWallets, activeGrants, activeChannels }
+  return { validators: v, miners, models, agentWallets, activeGrants, activeChannels, feeMultiplier }
 }
 
 const INITIAL: ChainState = { status: 'connecting', genesisOk: null, blocks: [], stats: {} }

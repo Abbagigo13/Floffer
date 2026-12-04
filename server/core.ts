@@ -21,6 +21,8 @@ export interface TaskState {
   nextClaimAt?: number
   /** claim: nonce of a request that has not reached a final result. */
   pendingNonce?: string
+  /** claim: consecutive busy/unreachable answers, used for backoff. */
+  retryCount?: number
   /** spend: FLOP committed today (raw units, string) and the UTC day it belongs to. */
   spentDay?: string
   spentRaw?: string
@@ -59,6 +61,11 @@ export interface TaskResult {
 const MAX_LOG = 60
 const FAUCET_COOLDOWN_MS = 24 * 3_600_000
 const WEBHOOK_TIMEOUT_MS = 10_000
+
+/** Wait before retrying a busy faucet: 1, 2, 4, 8, 16 minutes, then every 30. Keeps a long outage from becoming a hammer. */
+export function backoffSeconds(attempt: number): number {
+  return Math.min(60 * 2 ** Math.max(0, attempt), 1800)
+}
 
 export class MemoryStore implements StateStore {
   private state: RunnerState | null = null
@@ -175,12 +182,14 @@ export class Runner {
     } catch {
       // Not final: keep the nonce so a retry cannot pay twice.
       st.pendingNonce = nonce
-      st.nextClaimAt = now + 60_000
+      st.nextClaimAt = now + backoffSeconds(st.retryCount ?? 0) * 1000
+      st.retryCount = (st.retryCount ?? 0) + 1
       return { ok: false, level: 'warn' as Level, message: 'Could not reach the faucet, will retry with the same request' }
     }
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
     if (res.ok) {
       st.pendingNonce = undefined
+      st.retryCount = 0
       st.nextClaimAt = now + (limits?.faucet?.agent?.cooldownSeconds ?? FAUCET_COOLDOWN_MS / 1000) * 1000
       return { ok: true, level: 'ok' as Level, message: `Faucet grant requested${typeof body?.txHash === 'string' ? ` (tx ${body.txHash.slice(0, 10)}…)` : ''}` }
     }
@@ -188,7 +197,8 @@ export class Runner {
     const retry = typeof body?.retryAfterSeconds === 'number' ? body.retryAfterSeconds : Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : undefined
     const retrySame = res.status >= 500
     st.pendingNonce = retrySame ? nonce : undefined
-    st.nextClaimAt = now + (retry ?? (retrySame ? 60 : 3600)) * 1000
+    st.nextClaimAt = now + (retry ?? (retrySame ? backoffSeconds(st.retryCount ?? 0) : 3600)) * 1000
+    st.retryCount = retrySame ? (st.retryCount ?? 0) + 1 : 0
     const reason = typeof body?.reason === 'string' ? ` (${body.reason})` : ''
     return { ok: false, level: 'warn' as Level, message: `Faucet refused: ${res.status}${reason}` }
   }

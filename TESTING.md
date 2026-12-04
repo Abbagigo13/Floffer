@@ -16,7 +16,7 @@ Runs lint, then the TypeScript typecheck. Both must report zero errors. The lint
 bun run test
 ```
 
-96 tests, under a second, no network needed.
+97 tests, under a second, no network needed.
 
 | File | What it covers |
 | --- | --- |
@@ -117,6 +117,8 @@ curl -s -H 'Authorization: Bearer local-test-secret-123456' 'localhost:3001/api/
 - [ ] A webhook task pointed at a local listener receives the JSON payload and the bearer token, and the status page shows only the HTTP code.
 - [ ] Stopping the backend turns the card to Not connected within about 20 seconds.
 - [ ] Saving a Render address in the field switches the card to that runner. A non-https address is rejected.
+
+- [ ] Network card: "Network fee level" shows a multiplier with a plain explanation, and the wording changes between normal, busy and very busy.
 
 ### Vouchers
 - [ ] With the Vercel deployment (or the local backend running), the Agent mission card shows "Vouchers earned" with a number and a block height, not an error.

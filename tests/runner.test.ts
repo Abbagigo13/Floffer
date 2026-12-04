@@ -3,7 +3,7 @@ import { FLOP } from '../src/flop/config'
 import { formatFlop as clientFormat } from '../src/flop/format'
 import type { ChainClient, Signer } from '../server/chain'
 import { DEFAULT_TASKS, loadConfig, parseTasks } from '../server/config'
-import { MemoryStore, Runner, type Deps } from '../server/core'
+import { MemoryStore, Runner, backoffSeconds, type Deps } from '../server/core'
 import { SpendError, type SpendFn } from '../server/spend'
 import { NETWORK, claimMessage, flopToRaw, formatFlop } from '../server/flop'
 import { handleStatus, handleTick, handleVouchers, isAuthorized } from '../server/http'
@@ -169,6 +169,19 @@ describe('claim task', () => {
     h.advance(31_000)
     expect(await h.runner.tick()).toHaveLength(1)
     expect(h.calls.filter((c) => c.url.endsWith('/agent-claims'))).toHaveLength(2)
+  })
+
+  test('backs off 1, 2, 4, 8, 16 minutes and then every 30 while the faucet is busy', async () => {
+    expect([0, 1, 2, 3, 4, 5, 9].map(backoffSeconds)).toEqual([60, 120, 240, 480, 960, 1800, 1800])
+    const h = harness({ tasks: claimOnly, net: { claim: { status: 503, body: { reason: 'faucet_busy' } } } })
+    await h.runner.tick()
+    h.advance(61_000)
+    await h.runner.tick()
+    h.advance(61_000)
+    expect(await h.runner.tick()).toHaveLength(0)
+    h.advance(61_000)
+    expect(await h.runner.tick()).toHaveLength(1)
+    expect(h.calls.filter((c) => c.url.endsWith('/agent-claims'))).toHaveLength(3)
   })
 
   test('a network failure keeps the nonce for the retry', async () => {
