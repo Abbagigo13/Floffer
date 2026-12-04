@@ -59,6 +59,18 @@ export function FaucetCard({ faucet }: { faucet: FaucetState }) {
         Claims are limited on purpose to keep bots out, so a refusal is normal. The daily limit was raised this week. The runner keeps retrying on its own, so keep trying.
       </p>
 
+      {f?.agent?.minimumRefillSpendFlop ? (
+        <p className="mt-3 text-xs text-pretty" style={{ color: 'var(--muted)' }}>
+          The first grant is {f.agent.grantFlop ?? 1} FLOP. The {f.agent.refillFlop ?? 10} FLOP refill is paid only after your wallet has spent at least {f.agent.minimumRefillSpendFlop} FLOP on inference.
+          {f.agent.chatStarter?.available ? (
+            <>
+              {' '}If the API queue is busy, FLOP Chat has its own starter pool behind a quick human check:{' '}
+              <a className="underline" style={{ color: 'var(--accent)' }} href={FLOP.chat} target="_blank" rel="noopener noreferrer">open FLOP Chat</a>.
+            </>
+          ) : null}
+        </p>
+      ) : null}
+
       {f?.agent?.rolloverRequiresSpend ? (
         <p className="mt-3 text-xs text-pretty" style={{ color: 'var(--muted)' }}>
           Repeat grants may require your agent to have spent the previous one on compute.
