@@ -155,7 +155,7 @@ export function useAgent(faucet: FaucetState): AgentApi {
         push('ok', res.message === 'Claim accepted' ? `Faucet grant sent` : res.message, res.txHash, 'claim')
         updateMeta({ nextAllowedAt: Date.now() + cooldown })
       } else {
-        const wait = (res.retryAfterSeconds ?? (res.status === 0 || res.status >= 500 ? 60 : 3600)) * 1000
+        const wait = (res.retryAfterSeconds ?? (res.status === 0 ? 1800 : res.status >= 500 ? 60 : 3600)) * 1000
         push(res.retrySameNonce ? 'warn' : 'error', `${res.message}${res.reason ? ` (${res.reason})` : ''}`, undefined, 'claim')
         updateMeta({ nextAllowedAt: Date.now() + wait, pendingNonce: res.retrySameNonce ? nonce : undefined })
       }

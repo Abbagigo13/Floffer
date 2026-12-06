@@ -99,7 +99,7 @@ export async function postAgentClaim(address: string, nonce: string, signature: 
       body: JSON.stringify({ address, nonce, signature }),
     })
   } catch {
-    return { ok: false, status: 0, message: 'Network error reaching the faucet', retrySameNonce: true }
+    return { ok: false, status: 0, message: 'The browser could not send this claim. The faucet only accepts browser claims from chat.flop.network, so claim from the always-on runner or from FLOP Chat instead', retrySameNonce: true }
   }
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
   const headerRetry = Number(res.headers.get('Retry-After'))

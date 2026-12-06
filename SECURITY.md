@@ -95,3 +95,7 @@ The runner is a small server you host (Vercel functions, or a Docker service on 
 Please report security issues privately to the maintainer of this project rather than in a public issue. Include steps to reproduce, the browser, and what an attacker could gain. Do not include real recovery phrases in a report.
 
 If you believe a **FLOP Network** component (RPC, faucet, runtime) is vulnerable, report it through Flop Labs' own channels, not here.
+
+## Faucet tricks and third-party snippets
+
+Guides circulate that ask you to export your wallet and identity key into a keystore file, upload it to a third-party page and paste a snippet into the FLOP Chat developer console. Do not do this. Code pasted into that console runs with full access to that site (its passkey wallet, gateway keys and saved chats), the page serving it can change at any time, and the keystore is your signing key. The faucet only accepts browser claims from chat.flop.network, so this app cannot claim from your browser either: use the always-on runner or FLOP Chat's own claim. Rapid polling also works against limits the faucet applies on purpose.
