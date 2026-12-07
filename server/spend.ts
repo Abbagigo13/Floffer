@@ -96,11 +96,10 @@ export function createSpender(chain: ChainClient): SpendFn {
     // give it longer than that before giving up on it.
     const TIMEOUT_MS = 40 * 60_000
     let stage = 'opening the channel'
-    let openedChannel: string | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(
-        () => reject(new SpendError(`The payment took too long while ${stage}, so its outcome is unknown`, openedChannel, true)),
+        () => reject(new SpendError(`The payment took too long while ${stage}, so its outcome is unknown`, undefined, true)),
         TIMEOUT_MS,
       )
     })
@@ -123,10 +122,7 @@ export function createSpender(chain: ChainClient): SpendFn {
             const free = (account as unknown as { data: { free: { toBigInt(): bigint } } }).data.free.toBigInt()
             const problem = affordabilityProblem(free, args.maxFlopRaw, info.partialFee.toBigInt())
             if (problem) throw new SpendError(problem)
-          },
-          onPrepared: async (intent: { channelId: string }) => {
-            openedChannel = intent.channelId
-            stage = 'waiting for the miner to answer'
+            stage = 'waiting for the channel to open and the miner to answer'
           },
           onVerified: async () => {
             stage = 'settling after the miner answered'

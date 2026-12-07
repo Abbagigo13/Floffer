@@ -129,6 +129,7 @@ curl -s -H 'Authorization: Bearer local-test-secret-123456' 'localhost:3001/api/
 ### Runner payment task (needs a funded wallet and a reachable miner)
 Not covered by automated tests against a real chain. Do this once, with the smallest amount, before trusting it:
 - [ ] Pick a miner and model the relay currently carries: `curl -s https://chat.flop.network/api/miner-relay` lists live `model` and `miner` pairs. (Or get a miner's own public https address from its operator.)
+- [ ] Smoke-test the real payment path with a throwaway wallet that spends nothing: `cd server && bun install && bun run smoke.ts [miner] [endpoint] [model]`, then delete `server/node_modules`. It must print `OK (stopped before submitting)`. Run it after every change to `server/spend.ts` or an SDK upgrade, because the unit tests use a fake SDK and cannot catch rejected options.
 - [ ] Pay by hand first with the CLI: `flop --network testnet --keystore wallet.json --password-env FLOP_PW session run --miner <addr> --endpoint <https url> --model <id> --prompt 'Reply OK.' --max-flop 0.01 --json`. Confirm it settles.
 - [ ] On the always-on runner set a `spend` task (leave `endpoint` empty to use the relay) with `maxFlop` 0.01 and `dailyCapFlop` 0.02, then call `/api/tick?force=1`. The status shows "Paid …" and the wallet balance drops by about 0.01 plus a small fee.
 - [ ] After a payment that stalls, the next spend run says earlier channels are still open (no second channel is opened). Once the chain's deadline has passed it sends one refund and the balance rises by the escrow.
