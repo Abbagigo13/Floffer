@@ -1,4 +1,5 @@
 import { Check, Circle, ExternalLink, Ticket } from 'lucide-react'
+import { formatFlop } from '@/flop/format'
 import { FLOP } from '@/flop/config'
 import type { VoucherState } from '@/flop/vouchers'
 import type { AccountState } from '@/flop/chain'
@@ -12,6 +13,8 @@ interface Step {
 }
 
 const grouped = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+/** Vouchers use the same 18 decimals as FLOP: 500,000,000,000,000,000 raw units is 0.5. */
+const asVouchers = (digits: string) => formatFlop(BigInt(digits), 6)
 
 export function MissionCard({ agent, account, vouchers }: { agent: AgentApi; account: AccountState | null; vouchers: VoucherState }) {
   const funded = !!account && account.free > 0n
@@ -60,11 +63,11 @@ export function MissionCard({ agent, account, vouchers }: { agent: AgentApi; acc
         </div>
         {vouchers.phase === 'ready' && vouchers.totals ? (
           <>
-            <div className="display mt-1 text-3xl font-semibold tabular-nums">{grouped(vouchers.totals.agent)}</div>
-            <div className="text-xs" style={{ color: 'var(--subtle)' }}>Agent vouchers at block {vouchers.totals.finalizedBlock.toLocaleString('en-US')}</div>
+            <div className="display mt-1 text-3xl font-semibold tabular-nums"><span title={`${grouped(vouchers.totals.agent)} raw units`}>{asVouchers(vouchers.totals.agent)}</span></div>
+            <div className="text-xs" style={{ color: 'var(--subtle)' }}>Agent vouchers ({grouped(vouchers.totals.agent)} raw units) at block {vouchers.totals.finalizedBlock.toLocaleString('en-US')}</div>
             {vouchers.totals.minerBlockReward !== '0' || vouchers.totals.minerInferenceFee !== '0' ? (
               <div className="mt-1 text-xs tabular-nums" style={{ color: 'var(--muted)' }}>
-                Miner: {grouped(vouchers.totals.minerBlockReward)} block rewards, {grouped(vouchers.totals.minerInferenceFee)} inference fees
+                Miner: {asVouchers(vouchers.totals.minerBlockReward)} block rewards, {asVouchers(vouchers.totals.minerInferenceFee)} inference fees
               </div>
             ) : null}
           </>
