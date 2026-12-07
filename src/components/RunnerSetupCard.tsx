@@ -41,7 +41,7 @@ export function RunnerSetupCard({ runner, shortlist }: { runner: RunnerState; sh
   const [urlInput, setUrlInput] = useState(runner.url)
   const [claim, setClaim] = useState({ enabled: true, everyMinutes: 60, belowFlop: 10 })
   const [hook, setHook] = useState({ enabled: false, everyMinutes: 15, url: '' })
-  const [spend, setSpend] = useState({ enabled: false, everyMinutes: 60, miner: shortlist.miners[0] ?? '', endpoint: '', model: shortlist.model ?? '', maxFlop: 0.01, dailyCapFlop: 0.02 })
+  const [spend, setSpend] = useState({ enabled: false, everyMinutes: 60, miner: shortlist.miners[0] ?? '', endpoint: '', model: shortlist.model ?? '', maxFlop: 0.5, dailyCapFlop: 0.6 })
   const [secret, setSecret] = useState('')
 
   const plan = useMemo(() => buildTasksJson({ claim, webhook: hook, spend }), [claim, hook, spend])
@@ -126,6 +126,9 @@ export function RunnerSetupCard({ runner, shortlist }: { runner: RunnerState; sh
                   <input className={inputCls} style={border} inputMode="decimal" value={spend.dailyCapFlop} onChange={(e) => setSpend({ ...spend, dailyCapFlop: Number(e.target.value) })} />
                 </Field>
               </div>
+              <p className="text-xs text-pretty" style={{ color: 'var(--muted)' }}>
+                Miners set a minimum deposit, usually 0.5 to 0.9 FLOP. A payment below it is acknowledged at best and never answered, and its escrow comes back only after a long wait. Check the minimum in the miner's own post and pay at least that.
+              </p>
             </div>
           ) : null}
         </div>
