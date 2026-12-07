@@ -16,7 +16,7 @@ Runs lint, then the TypeScript typecheck. Both must report zero errors. The lint
 bun run test
 ```
 
-97 tests, under a second, no network needed.
+104 tests, under a second, no network needed.
 
 | File | What it covers |
 | --- | --- |
@@ -131,6 +131,8 @@ Not covered by automated tests against a real chain. Do this once, with the smal
 - [ ] Pick a miner and model the relay currently carries: `curl -s https://chat.flop.network/api/miner-relay` lists live `model` and `miner` pairs. (Or get a miner's own public https address from its operator.)
 - [ ] Pay by hand first with the CLI: `flop --network testnet --keystore wallet.json --password-env FLOP_PW session run --miner <addr> --endpoint <https url> --model <id> --prompt 'Reply OK.' --max-flop 0.01 --json`. Confirm it settles.
 - [ ] On the always-on runner set a `spend` task (leave `endpoint` empty to use the relay) with `maxFlop` 0.01 and `dailyCapFlop` 0.02, then call `/api/tick?force=1`. The status shows "Paid …" and the wallet balance drops by about 0.01 plus a small fee.
+- [ ] After a payment that stalls, the next spend run says earlier channels are still open (no second channel is opened). Once the chain's deadline has passed it sends one refund and the balance rises by the escrow.
+- [ ] A slow payment: the tick answers within about 20 seconds with "Payment started", and `/api/status` later shows the final result.
 - [ ] If the wallet is too small for the current network fee, the spend line says how much the fee is and that nothing was submitted, and the balance does not change.
 - [ ] Force two more ticks: the third run reports "Daily spend limit reached".
 - [ ] Point the task at a wrong endpoint: it reports "Could not pay" and the daily total is not used up.

@@ -96,6 +96,10 @@ Please report security issues privately to the maintainer of this project rather
 
 If you believe a **FLOP Network** component (RPC, faucet, runtime) is vulnerable, report it through Flop Labs' own channels, not here.
 
+## Recovering stuck payment channels
+
+If a miner never answers, the escrow stays reserved until the chain's own deadline. The runner then sends the chain's public refund calls (`timeout` or `expireForceOpen`) for channels this wallet opened itself. They only return escrow to the wallet and cost a normal network fee. Nothing else is signed, and no channel is touched before its deadline.
+
 ## Faucet tricks and third-party snippets
 
 Guides circulate that ask you to export your wallet and identity key into a keystore file, upload it to a third-party page and paste a snippet into the FLOP Chat developer console. Do not do this. Code pasted into that console runs with full access to that site (its passkey wallet, gateway keys and saved chats), the page serving it can change at any time, and the keystore is your signing key. The faucet only accepts browser claims from chat.flop.network, so this app cannot claim from your browser either: use the always-on runner or FLOP Chat's own claim. Rapid polling also works against limits the faucet applies on purpose.
