@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { affordabilityProblem, classifySdkError } from '../server/spend'
+import { affordabilityProblem, classifySdkError, idToHex } from '../server/spend'
 import { RELAY_ORIGIN, listRoutes, pickRoute, startForwarder, type Forwarder } from '../server/relay'
 
 const MINER = '5EcftwcUExTmYBB7F7JF2tqiTXhaxmcq6HKogjMRd42S5cvx'
@@ -131,5 +131,12 @@ describe('fee affordability and rejected submissions', () => {
   test('without that cause an unknown outcome still counts as spent', () => {
     const e = Object.assign(new Error('open submission outcome unknown (channel 0xabcdef0123456789abcd)'), { cause: new Error('connection reset') })
     expect(classifySdkError(e).uncertain).toBe(true)
+  })
+})
+
+describe('channel ids', () => {
+  test('bytes become the 0x hex string the explorer shows, strings pass through', () => {
+    expect(idToHex(Uint8Array.from([0x84, 0x6f, 0xa3, 0x00]))).toBe('0x846fa300')
+    expect(idToHex('0xabc')).toBe('0xabc')
   })
 })

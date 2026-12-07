@@ -35,6 +35,13 @@ export class SpendError extends Error {
  * "offer open outcome unknown ... (channel 0x...)". Any sign that a channel was involved, or that the outcome is unknown,
  * must keep the amount counted as spent. Only an error with neither is treated as "nothing happened".
  */
+/** The SDK hands back channel ids as bytes. Show them the way the explorer does. */
+export function idToHex(id: unknown): string {
+  if (typeof id === 'string') return id
+  if (id instanceof Uint8Array) return `0x${Array.from(id, (b) => b.toString(16).padStart(2, '0')).join('')}`
+  return String(id)
+}
+
 export function classifySdkError(e: unknown): { message: string; channelId?: string; uncertain: boolean } {
   const message = e instanceof Error ? e.message : 'Payment failed'
   // The node refused the transaction before it entered the pool (cannot pay fees, bad signature, ...). Nothing was submitted.
@@ -133,7 +140,7 @@ export function createSpender(chain: ChainClient): SpendFn {
         }),
         timeout,
       ])
-      return { channelId: result.channelId, turns: result.receipts.length }
+      return { channelId: idToHex(result.channelId), turns: result.receipts.length }
     } catch (e) {
       if (e instanceof SpendError) throw e
       const c = classifySdkError(e)

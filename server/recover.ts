@@ -86,11 +86,11 @@ export async function findChannelIds(api: ApiPromise, address: string, fetchImpl
   const txs = (await res.json()) as ExplorerTx[]
   const ids: Hex32[] = []
   for (const tx of Array.isArray(txs) ? txs : []) {
-    if (tx.section !== 'computeChannel' || tx.method !== 'forceOpen' || !tx.success || !isHex32(tx.blockHash)) continue
+    if (tx.section !== 'computeChannel' || !/^(forceOpen|openChannel\w*)$/.test(tx.method ?? '') || !tx.success || !isHex32(tx.blockHash)) continue
     const at = await api.at(tx.blockHash)
     const events = (await at.query.system.events()) as unknown as { event: { section: string; method: string; data: { toJSON(): unknown } } }[]
     for (const e of events) {
-      if (e.event.section !== 'computeChannel' || e.event.method !== 'ForceOpenRequested') continue
+      if (e.event.section !== 'computeChannel' || (e.event.method !== 'ForceOpenRequested' && e.event.method !== 'ChannelOpened')) continue
       const data = e.event.data.toJSON()
       const d = (Array.isArray(data) ? data : Object.values((data ?? {}) as Record<string, unknown>)) as unknown[]
       const asObj = (data && !Array.isArray(data) ? data : {}) as Record<string, unknown>
