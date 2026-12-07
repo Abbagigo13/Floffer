@@ -72,7 +72,7 @@ interface Net {
   webhook?: { status: number; throws?: boolean }
 }
 
-function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS']; spend?: SpendFn } = {}) {
+function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS']; spend?: SpendFn; channels?: Deps['channels']; spendGraceMs?: number } = {}) {
   let now = 1_000_000_000_000
   const calls: Array<{ url: string; init?: RequestInit }> = []
   const net: Net = {
@@ -103,7 +103,7 @@ function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic
     if (net.webhook?.throws) return Promise.reject(new Error('boom'))
     return json({ secret: 'agent private output' }, net.webhook?.status ?? 200)
   }) as typeof fetch
-  const deps: Deps = { chain, signer: () => Promise.resolve(opts.mnemonic === null ? null : signer), fetch: fetchImpl, now: () => now, mode: 'server', spend: opts.spend }
+  const deps: Deps = { chain, signer: () => Promise.resolve(opts.mnemonic === null ? null : signer), fetch: fetchImpl, now: () => now, mode: 'server', spend: opts.spend, channels: opts.channels, spendGraceMs: opts.spendGraceMs }
   const config = loadConfig({ RUNNER_MNEMONIC: opts.mnemonic === null ? undefined : 'phrase', RUNNER_SECRET: 'secret-secret-123456', RUNNER_TASKS: opts.tasks })
   const runner = new Runner(config, new MemoryStore(), deps)
   return { runner, calls, advance: (ms: number) => (now += ms) }
@@ -452,5 +452,53 @@ describe('voucher relay', () => {
     const res = await handleVouchers(new Request('http://x/api/vouchers?address=5HKhN9Bf3TmMNDd6LCjRx755kAFWjNAeG9ceNqaXuyGnqUW2'), down)
     expect(res.status).toBe(502)
     expect(JSON.stringify(await res.json())).not.toContain('boom')
+  })
+})
+
+describe('spend task: earlier channels and slow payments', () => {
+  const ok = (a: { maxFlopRaw: bigint }) => Promise.resolve({ channelId: '0xabcdef0123456789abcd', turns: 1, paid: a.maxFlopRaw })
+
+  test('does not open a new channel while an earlier one still holds escrow', async () => {
+    let calls = 0
+    const channels = { open: () => Promise.resolve(1), recover: () => Promise.resolve({ refunded: 0, failed: 0 }) }
+    const h = harness({ tasks: spendTask(), balance: 5n * ONE, channels, spend: (a) => (calls++, ok(a)) })
+    const r = (await h.runner.tick())[0]
+    expect(calls).toBe(0)
+    expect(r.ok).toBe(true)
+    expect(r.message).toContain('still open')
+  })
+
+  test('refunds a stuck channel first and then pays when it is free', async () => {
+    let calls = 0
+    let open = 1
+    const channels = {
+      open: () => Promise.resolve(open),
+      recover: () => {
+        open = 0
+        return Promise.resolve({ refunded: 1, failed: 0 })
+      },
+    }
+    const h = harness({ tasks: spendTask(), balance: 5n * ONE, channels, spend: (a) => (calls++, ok(a)) })
+    expect((await h.runner.tick())[0].message).toContain('Paid')
+    expect(calls).toBe(1)
+  })
+
+  test('a payment that is still waiting finishes in the background and reports later', async () => {
+    let release: () => void = () => {}
+    const slow: SpendFn = (a) => new Promise((resolve) => (release = () => resolve({ channelId: '0xabcdef0123456789abcd', turns: 1, paid: a.maxFlopRaw })))
+    const h = harness({ tasks: spendTask(), balance: 5n * ONE, spend: slow, spendGraceMs: 5 })
+    const first = (await h.runner.tick())[0]
+    expect(first.ok).toBe(true)
+    expect(first.message).toContain('Payment started')
+
+    h.advance(11 * 60_000)
+    expect((await h.runner.tick())[0].message).toContain('still in progress')
+
+    release()
+    await new Promise((r) => setTimeout(r, 5))
+    const status = await h.runner.status()
+    const spend = status.tasks.find((t) => t.id === 'spend')!
+    expect(spend.lastMessage).toContain('Paid')
+    expect(status.log[0].text).toContain('Paid')
   })
 })

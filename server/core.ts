@@ -50,6 +50,13 @@ export interface Deps {
   mode: 'server' | 'serverless'
   /** Pays a miner for inference. Absent on hosts without the FLOP SDK. */
   spend?: SpendFn
+  /** Looks up and refunds this wallet's own stuck payment channels. Absent in tests and on hosts without the SDK. */
+  channels?: {
+    open(signer: Signer): Promise<number>
+    recover(signer: Signer): Promise<{ refunded: number; failed: number }>
+  }
+  /** How long a tick waits for a payment before letting it finish in the background. */
+  spendGraceMs?: number
 }
 
 export interface TaskResult {
@@ -134,6 +141,8 @@ export class Runner {
     return results
   }
 
+  private spendInflight = new Set<string>()
+
   private async requireReady(): Promise<{ signer: Signer } | { error: string }> {
     const genesis = await this.deps.chain.genesisHash()
     // Never act for a chain other than FLOP Testnet.
@@ -209,6 +218,26 @@ export class Runner {
     if ('error' in ready) return { ok: false, level: 'error' as Level, message: ready.error }
     const { signer } = ready
 
+    if (this.spendInflight.has(task.id)) {
+      return { ok: true, level: 'info' as Level, message: 'A payment is still in progress. Waiting for the miner.' }
+    }
+    // Never open a second channel while an earlier one still holds escrow. Refund what the chain's deadlines allow.
+    if (this.deps.channels) {
+      const count = async () => this.deps.channels!.open(signer).catch(() => 0)
+      let open = await count()
+      if (open > 0) {
+        const r = await this.deps.channels.recover(signer).catch(() => ({ refunded: 0, failed: 0 }))
+        open = r.refunded > 0 ? await count() : open
+        if (open > 0) {
+          return {
+            ok: true,
+            level: 'info' as Level,
+            message: `${open} earlier payment channel${open === 1 ? ' is' : 's are'} still open or waiting to refund${r.refunded ? ` (${r.refunded} refund sent)` : ''}, so no new payment was started`,
+          }
+        }
+      }
+    }
+
     const perRun = flopToRaw(task.maxFlop ?? 0)
     const dailyCap = flopToRaw(task.dailyCapFlop ?? 0)
     const fee = flopToRaw(0.1)
@@ -228,21 +257,49 @@ export class Runner {
 
     // Commit the amount before the attempt so a crash mid-payment can never exceed the daily limit.
     st.spentRaw = (spent + perRun).toString()
-    try {
-      const done = await this.deps.spend({ signer, miner: task.miner ?? '', endpoint: task.endpoint ?? '', model: task.model ?? '', prompt: task.prompt ?? 'Reply with OK.', maxFlopRaw: perRun })
-      st.lastChannelId = undefined
-      return { ok: true, level: 'ok' as Level, message: `Paid ${task.miner?.slice(0, 8)}… ${formatFlop(perRun)} FLOP for ${done.turns} turn(s) (channel ${done.channelId.slice(0, 10)}…)` }
-    } catch (e) {
-      const channelId = e instanceof SpendError ? e.channelId : undefined
-      if (channelId || (e instanceof SpendError && e.uncertain)) {
-        // A channel was opened, so the escrow may be locked until recovery or expiry. Keep it counted.
-        st.lastChannelId = channelId
-        return { ok: false, level: 'error' as Level, message: `Payment did not finish: ${errText(e)}${channelId ? ` (channel ${channelId.slice(0, 10)}… may need recovery)` : ''}` }
-      }
-      // Nothing was opened, so nothing was committed.
-      st.spentRaw = spent.toString()
-      return { ok: false, level: 'warn' as Level, message: `Could not pay: ${errText(e)}` }
-    }
+    const settled: Promise<{ ok: boolean; level: Level; message: string }> = this.deps
+      .spend({ signer, miner: task.miner ?? '', endpoint: task.endpoint ?? '', model: task.model ?? '', prompt: task.prompt ?? 'Reply with OK.', maxFlopRaw: perRun })
+      .then(
+        (done) => {
+          st.lastChannelId = undefined
+          return { ok: true, level: 'ok' as Level, message: `Paid ${task.miner?.slice(0, 8)}… ${formatFlop(perRun)} FLOP for ${done.turns} turn(s) (channel ${done.channelId.slice(0, 10)}…)` }
+        },
+        (e: unknown) => {
+          const channelId = e instanceof SpendError ? e.channelId : undefined
+          if (channelId || (e instanceof SpendError && e.uncertain)) {
+            // A channel was opened, so the escrow may be locked until recovery or expiry. Keep it counted.
+            st.lastChannelId = channelId
+            return { ok: false, level: 'error' as Level, message: `Payment did not finish: ${errText(e)}${channelId ? ` (channel ${channelId.slice(0, 10)}… may need recovery)` : ''}` }
+          }
+          // Nothing was opened, so nothing was committed.
+          st.spentRaw = spent.toString()
+          return { ok: false, level: 'warn' as Level, message: `Could not pay: ${errText(e)}` }
+        },
+      )
+
+    // A payment can legitimately take minutes (finality, the miner's turn, a refund wait). Report quickly and let it
+    // finish in the background instead of holding the whole run.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const pending = Symbol('pending')
+    const first = await Promise.race([
+      settled,
+      new Promise<typeof pending>((resolve) => {
+        timer = setTimeout(() => resolve(pending), this.deps.spendGraceMs ?? 20_000)
+      }),
+    ])
+    clearTimeout(timer)
+    if (first !== pending) return first
+
+    this.spendInflight.add(task.id)
+    void settled.then((outcome) => {
+      this.spendInflight.delete(task.id)
+      st.lastRunAt = this.deps.now()
+      st.lastOk = outcome.ok
+      st.lastMessage = outcome.message
+      this.log(task.id, outcome.level, outcome.message)
+      this.store.save(this.state)
+    })
+    return { ok: true, level: 'info' as Level, message: 'Payment started. The miner has not answered yet. The runner keeps waiting in the background and will report the result here.' }
   }
 
   private async runWebhook(task: TaskConfig) {

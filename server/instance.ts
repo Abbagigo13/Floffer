@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import { createChainClient, createSigner, type Signer } from './chain.js'
 import { loadConfig } from './config.js'
 import { createSpender } from './spend.js'
+import { openChannelCount, recoverStuckChannels } from './recover.js'
 import { MemoryStore, Runner, type RunnerState, type StateStore } from './core.js'
 
 /** Keeps state in a JSON file so a restart does not forget the last claim time. Best effort. */
@@ -39,6 +40,14 @@ export function getRunner(opts: { mode: 'server' | 'serverless'; statePath?: str
   singleton = new Runner(config, opts.statePath ? new FileStore(opts.statePath) : new MemoryStore(), {
     chain,
     spend: createSpender(chain),
+    channels: {
+      open: async (signer) => openChannelCount(await chain.rawApi(), signer.address),
+      recover: async (signer) => {
+        if (!signer.pair) return { refunded: 0, failed: 0 }
+        const r = await recoverStuckChannels({ api: await chain.rawApi(), pair: signer.pair, fetchImpl: fetch })
+        return { refunded: r.refunded, failed: r.failed }
+      },
+    },
     signer: () => {
       if (!config.mnemonic) return Promise.resolve(null)
       signerPromise ??= createSigner(config.mnemonic)
