@@ -125,12 +125,12 @@ export function buildTasksJson(plan: TaskPlan): { json: string; problems: string
   const sp = plan.spend
   if (sp?.enabled) {
     if (!minutesOk(sp.everyMinutes)) problems.push('Payment interval must be a whole number of minutes from 1 to 10080.')
-    if (!SS58.test(sp.miner.trim())) problems.push('Pick a miner (a FLOP address).')
+    if ((sp.miner.trim() || sp.endpoint.trim()) && !SS58.test(sp.miner.trim())) problems.push('The miner must be a FLOP address. Leave it empty (with no endpoint) to let the runner pick a live miner.')
     if (sp.endpoint.trim() && (!normalizeRunnerUrl(sp.endpoint) || !sp.endpoint.trim().startsWith('https://'))) problems.push('The miner endpoint must be an https address, or left empty to use the FLOP Chat relay.')
     if (!MODEL.test(sp.model.trim())) problems.push('Enter a model id such as qwen/qwen3-8b.')
     if (!(sp.maxFlop > 0 && sp.maxFlop <= SPEND_LIMITS.perRun)) problems.push(`Payment per run must be above 0 and at most ${SPEND_LIMITS.perRun} FLOP.`)
     if (!(sp.dailyCapFlop >= sp.maxFlop && sp.dailyCapFlop <= SPEND_LIMITS.perDay)) problems.push(`Daily limit must be at least the payment per run and at most ${SPEND_LIMITS.perDay} FLOP.`)
-    tasks.push({ id: 'spend', type: 'spend', everyMinutes: sp.everyMinutes, miner: sp.miner.trim(), ...(sp.endpoint.trim() ? { endpoint: sp.endpoint.trim() } : {}), model: sp.model.trim(), maxFlop: sp.maxFlop, dailyCapFlop: sp.dailyCapFlop })
+    tasks.push({ id: 'spend', type: 'spend', everyMinutes: sp.everyMinutes, ...(sp.miner.trim() ? { miner: sp.miner.trim() } : {}), ...(sp.endpoint.trim() ? { endpoint: sp.endpoint.trim() } : {}), model: sp.model.trim(), maxFlop: sp.maxFlop, dailyCapFlop: sp.dailyCapFlop })
   }
   if (tasks.length === 0) problems.push('Turn on at least one task.')
   return { json: JSON.stringify(tasks), problems }

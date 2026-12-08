@@ -1,5 +1,6 @@
+import { orderCandidates, type RelayRoute } from '../server/relay'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { affordabilityProblem, classifySdkError, idToHex } from '../server/spend'
+import { affordabilityProblem, classifySdkError, idToHex, isMinerSpecific } from '../server/spend'
 import { RELAY_ORIGIN, listRoutes, pickRoute, startForwarder, type Forwarder } from '../server/relay'
 
 const MINER = '5EcftwcUExTmYBB7F7JF2tqiTXhaxmcq6HKogjMRd42S5cvx'
@@ -21,7 +22,7 @@ describe('relay routes', () => {
         }),
       )) as unknown as typeof fetch
     const routes = await listRoutes(fake, NOW)
-    expect(routes).toEqual([{ model: 'qwen/qwen3-4b', miner: MINER, expiresAt: NOW + 1000 }])
+    expect(routes).toEqual([{ model: 'qwen/qwen3-4b', miner: MINER, expiresAt: NOW + 1000, minEscrow: 0n }])
     expect(pickRoute(routes, 'qwen/qwen3-4b', MINER)).not.toBeNull()
     expect(pickRoute(routes, 'qwen/qwen3-8b', MINER)).toBeNull()
     expect(pickRoute(routes, 'qwen/qwen3-4b', '5Other')).toBeNull()
@@ -138,5 +139,33 @@ describe('channel ids', () => {
   test('bytes become the 0x hex string the explorer shows, strings pass through', () => {
     expect(idToHex(Uint8Array.from([0x84, 0x6f, 0xa3, 0x00]))).toBe('0x846fa300')
     expect(idToHex('0xabc')).toBe('0xabc')
+  })
+})
+
+describe('picking a relay miner', () => {
+  const route = (miner: string, model: string, min: number): RelayRoute => ({ model, miner, expiresAt: 9e15, minEscrow: BigInt(Math.round(min * 1e18)) })
+  const routes = [route('5A', 'qwen/qwen3-4b', 0.01), route('5B', 'qwen/qwen3-4b', 0.8), route('5C', 'qwen/qwen3-14b', 0.01), route('5D', 'qwen/qwen3-4b', 0.5)]
+  const keep = <T,>(items: T[]) => items
+  const base = { model: 'qwen/qwen3-4b', maxFlopRaw: 5n * 10n ** 17n, cooldowns: new Map<string, number>(), now: 1000, shuffle: keep }
+
+  test('keeps only miners for the model whose minimum deposit fits the payment', () => {
+    expect(orderCandidates(routes, base).map((r) => r.miner)).toEqual(['5A', '5D'])
+  })
+
+  test('skips miners that failed recently until their cooldown ends', () => {
+    const cooldowns = new Map([['5A', 2000]])
+    expect(orderCandidates(routes, { ...base, cooldowns }).map((r) => r.miner)).toEqual(['5D'])
+    expect(orderCandidates(routes, { ...base, cooldowns, now: 2000 }).map((r) => r.miner)).toEqual(['5A', '5D'])
+  })
+
+  test('a named miner is the only candidate, and only when it is eligible', () => {
+    expect(orderCandidates(routes, { ...base, preferred: '5D' }).map((r) => r.miner)).toEqual(['5D'])
+    expect(orderCandidates(routes, { ...base, preferred: '5B' })).toEqual([])
+  })
+
+  test('only miner-specific failures move on to the next miner', () => {
+    expect(isMinerSpecific('computeChannel.MinerCapacityFullyReserved: D-0542: the miner\'s live capacity')).toBe(true)
+    expect(isMinerSpecific('Opening a payment channel costs about 2 FLOP in network fees right now')).toBe(false)
+    expect(isMinerSpecific('This signer cannot send transactions')).toBe(false)
   })
 })

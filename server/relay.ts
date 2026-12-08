@@ -14,6 +14,8 @@ export interface RelayRoute {
   model: string
   miner: string
   expiresAt: number
+  /** The miner's own minimum deposit, in raw units. 0 when the relay does not say. */
+  minEscrow: bigint
 }
 
 /** Live miner routes the relay will carry. Anything malformed or expired is dropped. */
@@ -24,7 +26,29 @@ export async function listRoutes(fetchImpl: typeof fetch, now: number): Promise<
   if (!Array.isArray(body?.data)) throw new Error('The miner relay returned unexpected data')
   return (body.data as Array<Record<string, unknown>>)
     .filter((r) => r && typeof r.model === 'string' && typeof r.miner === 'string' && SS58.test(r.miner) && Number.isSafeInteger(r.expiresAt) && (r.expiresAt as number) > now)
-    .map((r) => ({ model: r.model as string, miner: r.miner as string, expiresAt: r.expiresAt as number }))
+    .map((r) => ({
+      model: r.model as string,
+      miner: r.miner as string,
+      expiresAt: r.expiresAt as number,
+      minEscrow: typeof r.minEscrowRaw === 'string' && /^\d{1,40}$/.test(r.minEscrowRaw) ? BigInt(r.minEscrowRaw) : 0n,
+    }))
+}
+
+/** Miners that failed recently (for example full of work). Skipped for a while so the runner does not keep paying fees to knock on them. */
+export const MINER_COOLDOWN_MS = 30 * 60_000
+
+/**
+ * Relay miners worth trying for a payment, best first. Skips routes below the payment's size, miners cooling down after a
+ * failure, and (when the task names one) every other miner. A named miner is tried first.
+ */
+export function orderCandidates(
+  routes: RelayRoute[],
+  opts: { model: string; maxFlopRaw: bigint; preferred?: string; cooldowns: Map<string, number>; now: number; shuffle?: <T>(items: T[]) => T[] },
+): RelayRoute[] {
+  const shuffle = opts.shuffle ?? (<T,>(items: T[]) => [...items].sort(() => Math.random() - 0.5))
+  const usable = routes.filter((r) => r.model === opts.model && r.minEscrow <= opts.maxFlopRaw && (opts.cooldowns.get(r.miner) ?? 0) <= opts.now)
+  if (opts.preferred) return usable.filter((r) => r.miner === opts.preferred)
+  return shuffle(usable)
 }
 
 export function pickRoute(routes: RelayRoute[], model: string, miner: string): RelayRoute | null {

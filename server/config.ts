@@ -86,7 +86,8 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
       const prompt = typeof t.prompt === 'string' && t.prompt.trim() ? t.prompt.trim() : 'Reply with OK.'
       const maxFlop = Number(t.maxFlop ?? 0.01)
       const dailyCapFlop = Number(t.dailyCapFlop ?? maxFlop * 2)
-      if (!SS58.test(miner)) return void errors.push(`${label}: miner must be a FLOP address`)
+      // Without an endpoint the runner can pick a live miner from FLOP Chat's relay by itself, so the miner is optional there.
+      if ((endpoint || miner) && !SS58.test(miner)) return void errors.push(`${label}: miner must be a FLOP address (leave it out to let the runner pick a live miner)`)
       if (endpoint && !isAllowedWebhook(endpoint)) return void errors.push(`${label}: endpoint must be the miner's https address (or leave it out to use the FLOP Chat relay)`)
       if (!MODEL.test(model)) return void errors.push(`${label}: model must be a model id such as qwen/qwen3-8b`)
       if (prompt.length > 500) return void errors.push(`${label}: prompt must be 500 characters or fewer`)

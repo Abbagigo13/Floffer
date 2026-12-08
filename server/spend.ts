@@ -1,6 +1,6 @@
 import type { ChainClient, Signer } from './chain.js'
 import { formatFlop } from './flop.js'
-import { MAILBOX_URL, listRoutes, pickRoute, startForwarder } from './relay.js'
+import { MAILBOX_URL, MINER_COOLDOWN_MS, listRoutes, orderCandidates, startForwarder } from './relay.js'
 
 export interface SpendArgs {
   signer: Signer
@@ -76,46 +76,31 @@ interface DirectSessionLike {
 const SDK = '@flop-labs/sdk'
 
 /** Pays one named miner for one chat turn through the FLOP SDK's direct compute-channel flow. */
+/** Failures that say something about one miner (full, unreachable, refusing), not about this wallet or host. */
+export function isMinerSpecific(message: string): boolean {
+  return !/^Opening a payment channel costs/.test(message) && !/needs the always-on runner|cannot send transactions/.test(message)
+}
+
+/** Miners that just refused, remembered for a while. Lives as long as the runner process. */
+const cooldowns = new Map<string, number>()
+const MAX_ATTEMPTS = 4
+
 export function createSpender(chain: ChainClient): SpendFn {
-  return async (args) => {
-    if (!args.signer.pair) throw new SpendError('This signer cannot send transactions')
-    let sdk: DirectSessionLike
-    try {
-      sdk = (await import(/* @vite-ignore */ SDK)) as DirectSessionLike
-    } catch {
-      throw new SpendError('Paying miners needs the always-on runner (Docker). The FLOP SDK is not installed on this host.')
-    }
-    // No endpoint given: route through FLOP Chat's relay, the same way its wallet-paid mode does.
-    let endpoint = args.endpoint
-    let forwarder: Awaited<ReturnType<typeof startForwarder>> | null = null
-    if (!endpoint) {
-      let route
-      try {
-        route = pickRoute(await listRoutes(fetch, Date.now()), args.model, args.miner)
-      } catch (e) {
-        throw new SpendError(e instanceof Error ? e.message : 'The miner relay is unavailable')
-      }
-      if (!route) throw new SpendError('The relay has no live route for that miner and model right now')
-      forwarder = await startForwarder(args.miner, fetch)
-      endpoint = forwarder.url
-    }
+  const payOne = async (sdk: DirectSessionLike, args: SpendArgs, miner: string, endpoint: string) => {
     // The SDK waits out a channel's deadline and refunds it on its own when a miner stays silent (about 20 minutes), so
     // give it longer than that before giving up on it.
     const TIMEOUT_MS = 40 * 60_000
     let stage = 'opening the channel'
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new SpendError(`The payment took too long while ${stage}, so its outcome is unknown`, undefined, true)),
-        TIMEOUT_MS,
-      )
+      timer = setTimeout(() => reject(new SpendError(`The payment took too long while ${stage}, so its outcome is unknown`, undefined, true)), TIMEOUT_MS)
     })
     try {
       const result = await Promise.race([
         sdk.runDirectSession({
           api: await chain.rawApi(),
           signer: args.signer.pair,
-          miner: args.miner,
+          miner,
           model: args.model,
           prompt: args.prompt,
           endpoint,
@@ -147,7 +132,63 @@ export function createSpender(chain: ChainClient): SpendFn {
       throw new SpendError(c.message, c.channelId, c.uncertain)
     } finally {
       clearTimeout(timer)
-      await forwarder?.close()
     }
+  }
+
+  return async (args) => {
+    if (!args.signer.pair) throw new SpendError('This signer cannot send transactions')
+    let sdk: DirectSessionLike
+    try {
+      sdk = (await import(/* @vite-ignore */ SDK)) as DirectSessionLike
+    } catch {
+      throw new SpendError('Paying miners needs the always-on runner (Docker). The FLOP SDK is not installed on this host.')
+    }
+    // The miner's own address was given: pay it directly.
+    if (args.endpoint) {
+      const waitUntil = cooldowns.get(args.miner) ?? 0
+      if (waitUntil > Date.now()) {
+        throw new SpendError(`That miner refused a payment recently (it may be full of work). Not asking again for ${Math.ceil((waitUntil - Date.now()) / 60_000)} min, so no fee is wasted`)
+      }
+      try {
+        return await payOne(sdk, args, args.miner, args.endpoint)
+      } catch (e) {
+        if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) cooldowns.set(args.miner, Date.now() + MINER_COOLDOWN_MS)
+        throw e
+      }
+    }
+
+    // Otherwise go through FLOP Chat's relay, the way its wallet-paid mode does, and try live miners until one takes the payment.
+    let candidates
+    try {
+      candidates = orderCandidates(await listRoutes(fetch, Date.now()), {
+        model: args.model,
+        maxFlopRaw: args.maxFlopRaw,
+        preferred: args.miner || undefined,
+        cooldowns,
+        now: Date.now(),
+      })
+    } catch (e) {
+      throw new SpendError(e instanceof Error ? e.message : 'The miner relay is unavailable')
+    }
+    if (candidates.length === 0) {
+      throw new SpendError(args.miner ? 'The relay has no live route for that miner and model right now' : 'No live relay miner for this model takes a payment of this size right now')
+    }
+    let last: SpendError | undefined
+    for (const route of candidates.slice(0, MAX_ATTEMPTS)) {
+      const forwarder = await startForwarder(route.miner, fetch)
+      try {
+        return await payOne(sdk, args, route.miner, forwarder.url)
+      } catch (e) {
+        if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) {
+          cooldowns.set(route.miner, Date.now() + MINER_COOLDOWN_MS)
+          last = new SpendError(`${route.miner.slice(0, 8)}…: ${e.message}`)
+          continue
+        }
+        throw e
+      } finally {
+        await forwarder.close()
+      }
+    }
+    throw last ?? new SpendError('No miner could take the payment')
   }
 }
