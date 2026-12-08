@@ -16,7 +16,8 @@ try {
   console.log('UNEXPECTED: a payment went through with an unfunded wallet')
 } catch (e) {
   const msg = e instanceof Error ? e.message : String(e)
-  const expected = /costs about .* FLOP in network fees/.test(msg)
+  // Either the fee check or the capacity check stopped it before anything was submitted.
+  const expected = /costs about .* FLOP in network fees|full capacity .* Nothing was submitted/.test(msg)
   console.log(expected ? 'OK (stopped before submitting):' : 'CHECK THIS:', msg)
   process.exitCode = expected ? 0 : 1
 }

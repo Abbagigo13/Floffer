@@ -1,5 +1,6 @@
 import type { ChainClient, Signer } from './chain.js'
 import { formatFlop } from './flop.js'
+import { describeFull, evaluateCapacity, readCapacityState, type CapacityVerdict } from './capacity.js'
 import { MAILBOX_URL, MINER_COOLDOWN_MS, listRoutes, orderCandidates, startForwarder } from './relay.js'
 
 export interface SpendArgs {
@@ -85,10 +86,32 @@ export function isMinerSpecific(message: string): boolean {
 const cooldowns = new Map<string, number>()
 const MAX_ATTEMPTS = 4
 
+/** How long to leave a full miner alone: until its next slot should open (about a second per block), within sane bounds. */
+export function waitUntilFreeMs(v: CapacityVerdict): number {
+  if (v.blocksUntilFree === null) return 10 * 60_000
+  const ms = (Number(v.blocksUntilFree) + 40) * 1000
+  return Math.min(MINER_COOLDOWN_MS, Math.max(30_000, ms))
+}
+
+const markCooling = (miner: string) => {
+  if ((cooldowns.get(miner) ?? 0) <= Date.now()) cooldowns.set(miner, Date.now() + MINER_COOLDOWN_MS)
+}
+
 export function createSpender(chain: ChainClient): SpendFn {
   const payOne = async (sdk: DirectSessionLike, args: SpendArgs, miner: string, endpoint: string) => {
     // The SDK waits out a channel's deadline and refunds it on its own when a miner stays silent (about 20 minutes), so
     // give it longer than that before giving up on it.
+    // A miner takes only a few channels at once. Look before opening: a refused open still costs a fee.
+    try {
+      const verdict = evaluateCapacity(await readCapacityState(await chain.rawApi(), miner))
+      if (!verdict.fits) {
+        cooldowns.set(miner, Date.now() + waitUntilFreeMs(verdict))
+        throw new SpendError(`Miner ${miner.slice(0, 8)}… ${describeFull(verdict)}. Nothing was submitted`)
+      }
+    } catch (e) {
+      if (e instanceof SpendError) throw e
+      // Storage missing or the read failed: let the chain decide.
+    }
     const TIMEOUT_MS = 40 * 60_000
     let stage = 'opening the channel'
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -147,12 +170,12 @@ export function createSpender(chain: ChainClient): SpendFn {
     if (args.endpoint) {
       const waitUntil = cooldowns.get(args.miner) ?? 0
       if (waitUntil > Date.now()) {
-        throw new SpendError(`That miner refused a payment recently (it may be full of work). Not asking again for ${Math.ceil((waitUntil - Date.now()) / 60_000)} min, so no fee is wasted`)
+        throw new SpendError(`Miner ${args.miner.slice(0, 8)}… is full or refused recently. Checking again in ${Math.max(1, Math.ceil((waitUntil - Date.now()) / 60_000))} min. Nothing was submitted`)
       }
       try {
         return await payOne(sdk, args, args.miner, args.endpoint)
       } catch (e) {
-        if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) cooldowns.set(args.miner, Date.now() + MINER_COOLDOWN_MS)
+        if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) markCooling(args.miner)
         throw e
       }
     }
@@ -180,7 +203,7 @@ export function createSpender(chain: ChainClient): SpendFn {
         return await payOne(sdk, args, route.miner, forwarder.url)
       } catch (e) {
         if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) {
-          cooldowns.set(route.miner, Date.now() + MINER_COOLDOWN_MS)
+          markCooling(route.miner)
           last = new SpendError(`${route.miner.slice(0, 8)}…: ${e.message}`)
           continue
         }

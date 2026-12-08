@@ -99,6 +99,12 @@ export class Runner {
   }
 
   private log(taskId: string, level: Level, text: string) {
+    const last = this.state.log[0]
+    // The same line again from the same task only refreshes the time, so a task polling for a free slot does not push real news out of the log.
+    if (last && last.taskId === taskId && last.text === text && last.level === level) {
+      this.state.log = [{ ...last, at: this.deps.now() }, ...this.state.log.slice(1)]
+      return
+    }
     this.state.log = [{ at: this.deps.now(), taskId, level, text }, ...this.state.log].slice(0, MAX_LOG)
   }
 
