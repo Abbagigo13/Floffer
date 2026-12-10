@@ -96,6 +96,10 @@ Please report security issues privately to the maintainer of this project rather
 
 If you believe a **FLOP Network** component (RPC, faucet, runtime) is vulnerable, report it through Flop Labs' own channels, not here.
 
+## Third-party miner catalog
+
+Optionally the runner asks the community miner catalog (flop-catalog.firstset.xyz) which miners are ready and where they answer. The catalog can only name an address and a web address. It cannot move funds: payments are channels on chain that only the named miner can settle, the FLOP SDK verifies the miner's identity, and the runner refuses any endpoint that is not plain https on a public hostname. A bad or hostile listing can waste one small payment (the deposit and a fee) at worst.
+
 ## Recovering stuck payment channels
 
 If a miner never answers, the escrow stays reserved until the chain's own deadline. The runner then sends the chain's public refund calls (`timeout` or `expireForceOpen`) for channels this wallet opened itself. They only return escrow to the wallet and cost a normal network fee. Nothing else is signed, and no channel is touched before its deadline.

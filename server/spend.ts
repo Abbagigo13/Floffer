@@ -1,5 +1,6 @@
 import type { ChainClient, Signer } from './chain.js'
 import { formatFlop } from './flop.js'
+import { pickFromCatalog } from './catalog.js'
 import { describeFull, evaluateCapacity, readCapacityState, type CapacityVerdict } from './capacity.js'
 import { MAILBOX_URL, MINER_COOLDOWN_MS, listRoutes, orderCandidates, startForwarder } from './relay.js'
 
@@ -14,6 +15,8 @@ export interface SpendArgs {
   maxFlopRaw: bigint
   /** How to open the channel. `offer` (default) needs a live signed offer from the miner: instant, nothing to wait for. `force` asks the miner to acknowledge, which many do not. */
   via?: 'auto' | 'offer' | 'force'
+  /** Take miners and their endpoints from the community catalog instead of a named miner. */
+  catalog?: boolean
 }
 
 export interface SpendOutcome {
@@ -87,6 +90,8 @@ export function isMinerSpecific(message: string): boolean {
 /** Miners that just refused, remembered for a while. Lives as long as the runner process. */
 const cooldowns = new Map<string, number>()
 const MAX_ATTEMPTS = 4
+/** Looking at a full or offer-less miner is a few free reads, so the catalog route can afford to look at more of them per run. */
+const CATALOG_ATTEMPTS = 8
 
 /** How long to leave a full miner alone: until its next slot should open (about a second per block), within sane bounds. */
 export function waitUntilFreeMs(v: CapacityVerdict): number {
@@ -175,6 +180,30 @@ export function createSpender(chain: ChainClient): SpendFn {
       sdk = (await import(/* @vite-ignore */ SDK)) as DirectSessionLike
     } catch {
       throw new SpendError('Paying miners needs the always-on runner (Docker). The FLOP SDK is not installed on this host.')
+    }
+    // Catalog mode: ready miners with their own endpoints, tried one by one until a payment goes through.
+    if (args.catalog) {
+      let found
+      try {
+        found = (await pickFromCatalog(fetch, args.model, args.maxFlopRaw, 10)).filter((m) => (cooldowns.get(m.account) ?? 0) <= Date.now())
+      } catch (e) {
+        throw new SpendError(e instanceof Error ? e.message : 'The miner catalog is unavailable')
+      }
+      if (found.length === 0) throw new SpendError('The catalog has no ready miner for this model at this payment size right now')
+      let lastFailure: SpendError | undefined
+      for (const m of found.slice(0, CATALOG_ATTEMPTS)) {
+        try {
+          return await payOne(sdk, args, m.account, m.origin)
+        } catch (e) {
+          if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) {
+            markCooling(m.account, e.message)
+            lastFailure = new SpendError(e.message)
+            continue
+          }
+          throw e
+        }
+      }
+      throw lastFailure ?? new SpendError('No catalog miner could take the payment')
     }
     // The miner's own address was given: pay it directly.
     if (args.endpoint) {

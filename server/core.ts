@@ -264,7 +264,7 @@ export class Runner {
     // Commit the amount before the attempt so a crash mid-payment can never exceed the daily limit.
     st.spentRaw = (spent + perRun).toString()
     const settled: Promise<{ ok: boolean; level: Level; message: string }> = this.deps
-      .spend({ signer, miner: task.miner ?? '', endpoint: task.endpoint ?? '', model: task.model ?? '', prompt: task.prompt ?? 'Reply with OK.', maxFlopRaw: perRun, via: task.via })
+      .spend({ signer, miner: task.miner ?? '', endpoint: task.endpoint ?? '', model: task.model ?? '', prompt: task.prompt ?? 'Reply with OK.', maxFlopRaw: perRun, via: task.via, catalog: task.source === 'catalog' })
       .then(
         (done) => {
           st.lastChannelId = undefined
