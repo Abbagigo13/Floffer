@@ -15,12 +15,16 @@ export interface TaskConfig {
   prompt?: string
   /** spend: escrow (the payment) per run, in FLOP. The miner is paid all of it. */
   maxFlop?: number
-  /** spend: ceiling on FLOP committed per UTC day. */
+  /** spend: ceiling on FLOP committed per UTC day. Leave it out for no daily ceiling (then `keepFlop` is the only limit). */
   dailyCapFlop?: number
+  /** spend: never pay if the wallet would drop below this many FLOP. Spending resumes when the faucet refills it. */
+  keepFlop?: number
 }
 
 export const MAX_SPEND_PER_RUN_FLOP = 1
 export const MAX_SPEND_PER_DAY_FLOP = 5
+/** A payment always leaves at least this much for fees. */
+export const MIN_KEEP_FLOP = 0.1
 
 export interface RunnerConfig {
   mnemonic?: string
@@ -85,15 +89,22 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
       const model = typeof t.model === 'string' ? t.model.trim() : ''
       const prompt = typeof t.prompt === 'string' && t.prompt.trim() ? t.prompt.trim() : 'Reply with OK.'
       const maxFlop = Number(t.maxFlop ?? 0.01)
-      const dailyCapFlop = Number(t.dailyCapFlop ?? maxFlop * 2)
+      const capGiven = t.dailyCapFlop !== undefined && t.dailyCapFlop !== null
+      const keepGiven = t.keepFlop !== undefined && t.keepFlop !== null
+      // Neither given: the old default of twice the payment. A reserve alone (no daily limit) is a deliberate choice.
+      const dailyCapFlop = capGiven ? Number(t.dailyCapFlop) : keepGiven ? undefined : maxFlop * 2
+      const keepFlop = keepGiven ? Number(t.keepFlop) : 0.1
       // Without an endpoint the runner can pick a live miner from FLOP Chat's relay by itself, so the miner is optional there.
       if ((endpoint || miner) && !SS58.test(miner)) return void errors.push(`${label}: miner must be a FLOP address (leave it out to let the runner pick a live miner)`)
       if (endpoint && !isAllowedWebhook(endpoint)) return void errors.push(`${label}: endpoint must be the miner's https address (or leave it out to use the FLOP Chat relay)`)
       if (!MODEL.test(model)) return void errors.push(`${label}: model must be a model id such as qwen/qwen3-8b`)
       if (prompt.length > 500) return void errors.push(`${label}: prompt must be 500 characters or fewer`)
       if (!(maxFlop > 0 && maxFlop <= MAX_SPEND_PER_RUN_FLOP)) return void errors.push(`${label}: maxFlop must be above 0 and at most ${MAX_SPEND_PER_RUN_FLOP}`)
-      if (!(dailyCapFlop >= maxFlop && dailyCapFlop <= MAX_SPEND_PER_DAY_FLOP)) return void errors.push(`${label}: dailyCapFlop must be at least maxFlop and at most ${MAX_SPEND_PER_DAY_FLOP}`)
-      tasks.push({ id, type, everyMinutes: every, miner, endpoint, model, prompt, maxFlop, dailyCapFlop })
+      if (dailyCapFlop !== undefined && !(dailyCapFlop >= maxFlop && dailyCapFlop <= MAX_SPEND_PER_DAY_FLOP)) return void errors.push(`${label}: dailyCapFlop must be at least maxFlop and at most ${MAX_SPEND_PER_DAY_FLOP} (or left out for no daily ceiling)`)
+      if (!(Number.isFinite(keepFlop) && keepFlop >= MIN_KEEP_FLOP && keepFlop <= 1_000_000)) return void errors.push(`${label}: keepFlop must be at least ${MIN_KEEP_FLOP}`)
+      // Without a daily ceiling the wallet reserve is the only brake, so it has to be a real one.
+      if (dailyCapFlop === undefined && keepFlop < 0.5) return void errors.push(`${label}: with no dailyCapFlop, set keepFlop to at least 0.5 so the wallet is never emptied`)
+      tasks.push({ id, type, everyMinutes: every, miner, endpoint, model, prompt, maxFlop, ...(dailyCapFlop === undefined ? {} : { dailyCapFlop }), keepFlop })
     } else {
       const url = typeof t.url === 'string' ? t.url : ''
       if (!isAllowedWebhook(url)) return void errors.push(`${label}: url must be https (no credentials in the URL)`)

@@ -37,11 +37,23 @@ function Steps({ title, steps }: { title: string; steps: string[] }) {
   )
 }
 
+interface SpendForm {
+  enabled: boolean
+  everyMinutes: number
+  miner: string
+  endpoint: string
+  model: string
+  maxFlop: number
+  /** null means no daily limit: the wallet reserve is the only brake. */
+  dailyCapFlop: number | null
+  keepFlop: number
+}
+
 export function RunnerSetupCard({ runner, shortlist }: { runner: RunnerState; shortlist: Shortlist }) {
   const [urlInput, setUrlInput] = useState(runner.url)
   const [claim, setClaim] = useState({ enabled: true, everyMinutes: 60, belowFlop: 10 })
   const [hook, setHook] = useState({ enabled: false, everyMinutes: 15, url: '' })
-  const [spend, setSpend] = useState({ enabled: false, everyMinutes: 60, miner: shortlist.miners[0] ?? '', endpoint: '', model: shortlist.model ?? '', maxFlop: 0.5, dailyCapFlop: 0.6 })
+  const [spend, setSpend] = useState<SpendForm>({ enabled: false, everyMinutes: 60, miner: shortlist.miners[0] ?? '', endpoint: '', model: shortlist.model ?? '', maxFlop: 0.5, dailyCapFlop: 0.6, keepFlop: 1 })
   const [secret, setSecret] = useState('')
 
   const plan = useMemo(() => buildTasksJson({ claim, webhook: hook, spend }), [claim, hook, spend])
@@ -122,8 +134,11 @@ export function RunnerSetupCard({ runner, shortlist }: { runner: RunnerState; sh
                 <Field label={`Pay per run (FLOP, max ${SPEND_LIMITS.perRun})`}>
                   <input className={inputCls} style={border} inputMode="decimal" value={spend.maxFlop} onChange={(e) => setSpend({ ...spend, maxFlop: Number(e.target.value) })} />
                 </Field>
-                <Field label={`Daily limit (FLOP, max ${SPEND_LIMITS.perDay})`}>
-                  <input className={inputCls} style={border} inputMode="decimal" value={spend.dailyCapFlop} onChange={(e) => setSpend({ ...spend, dailyCapFlop: Number(e.target.value) })} />
+                <Field label={`Daily limit (FLOP, max ${SPEND_LIMITS.perDay}, empty = none)`}>
+                  <input className={inputCls} style={border} inputMode="decimal" value={spend.dailyCapFlop ?? ''} onChange={(e) => setSpend({ ...spend, dailyCapFlop: e.target.value.trim() === '' ? null : Number(e.target.value) })} />
+                </Field>
+                <Field label="Keep in wallet (FLOP)" hint="Payments stop when the wallet would fall below this, and resume after the faucet refills it.">
+                  <input className={inputCls} style={border} inputMode="decimal" value={spend.keepFlop} onChange={(e) => setSpend({ ...spend, keepFlop: Number(e.target.value) })} />
                 </Field>
               </div>
               <p className="text-xs text-pretty" style={{ color: 'var(--muted)' }}>

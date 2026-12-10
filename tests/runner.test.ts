@@ -72,7 +72,7 @@ interface Net {
   webhook?: { status: number; throws?: boolean }
 }
 
-function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS']; spend?: SpendFn; channels?: Deps['channels']; spendGraceMs?: number } = {}) {
+function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS']; spend?: SpendFn; channels?: Deps['channels']; spendGraceMs?: number; balanceFn?: () => bigint } = {}) {
   let now = 1_000_000_000_000
   const calls: Array<{ url: string; init?: RequestInit }> = []
   const net: Net = {
@@ -85,7 +85,7 @@ function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic
   const chain: ChainClient = {
     rawApi: () => Promise.reject(new Error('no api in tests')),
     genesisHash: () => Promise.resolve(opts.genesis ?? NETWORK.genesisHash),
-    freeBalance: () => Promise.resolve(opts.balance ?? 0n),
+    freeBalance: () => Promise.resolve(opts.balanceFn ? opts.balanceFn() : (opts.balance ?? 0n)),
     heads: () => Promise.resolve({ best: 100, finalized: 98 }),
     close: () => Promise.resolve(),
   }
@@ -500,5 +500,43 @@ describe('spend task: earlier channels and slow payments', () => {
     const spend = status.tasks.find((t) => t.id === 'spend')!
     expect(spend.lastMessage).toContain('Paid')
     expect(status.log[0].text).toContain('Paid')
+  })
+})
+
+describe('spend task: keep a reserve instead of a daily limit', () => {
+  const ok = (a: { maxFlopRaw: bigint }) => Promise.resolve({ channelId: '0xabcdef0123456789abcd', turns: 1, paid: a.maxFlopRaw })
+
+  test('config: no daily limit is allowed only with a real reserve', () => {
+    const base = { id: 's', type: 'spend', everyMinutes: 1, miner: MINER, endpoint: 'https://miner.example', model: 'qwen/qwen3-8b', maxFlop: 0.5 }
+    expect(parseTasks(JSON.stringify([{ ...base, keepFlop: 1 }])).errors).toEqual([])
+    expect(parseTasks(JSON.stringify([{ ...base, keepFlop: 1 }])).tasks[0].dailyCapFlop).toBeUndefined()
+    expect(parseTasks(JSON.stringify([base])).tasks[0].dailyCapFlop).toBeCloseTo(1)
+    expect(parseTasks(JSON.stringify([{ ...base, keepFlop: 0.2 }])).errors.join()).toContain('at least 0.5')
+    expect(parseTasks(JSON.stringify([{ ...base, dailyCapFlop: 1, keepFlop: 0.05 }])).errors.join()).toContain('keepFlop')
+    expect(parseTasks(JSON.stringify([{ ...base, dailyCapFlop: 1 }])).errors).toEqual([])
+  })
+
+  test('pays again and again with no daily limit, then stops when the wallet would fall below the reserve', async () => {
+    let balance = 3n * ONE
+    let calls = 0
+    const h = harness({
+      tasks: spendTask({ dailyCapFlop: undefined, keepFlop: 1, maxFlop: 0.5, everyMinutes: 1 }),
+      balanceFn: () => balance,
+      spend: (a) => {
+        calls++
+        balance -= a.maxFlopRaw
+        return ok(a)
+      },
+    })
+    const msgs: string[] = []
+    for (let i = 0; i < 8; i++) {
+      h.advance(61_000)
+      msgs.push(...(await h.runner.tick()).map((r) => r.message))
+    }
+    // 3 FLOP, 0.5 each, always leaving 1: pays at 3, 2.5, 2, 1.5 and stops at 1.
+    expect(calls).toBe(4)
+    expect(balance).toBe(1n * ONE)
+    expect(msgs.at(-1)).toContain('still keep 1')
+    expect(msgs.at(-1)).toContain('faucet refill')
   })
 })

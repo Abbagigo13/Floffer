@@ -99,7 +99,7 @@ export function useRunner(): RunnerState {
 export interface TaskPlan {
   claim: { enabled: boolean; everyMinutes: number; belowFlop: number }
   webhook: { enabled: boolean; everyMinutes: number; url: string }
-  spend?: { enabled: boolean; everyMinutes: number; miner: string; endpoint: string; model: string; maxFlop: number; dailyCapFlop: number }
+  spend?: { enabled: boolean; everyMinutes: number; miner: string; endpoint: string; model: string; maxFlop: number; dailyCapFlop: number | null; keepFlop?: number }
 }
 
 export const SPEND_LIMITS = { perRun: 1, perDay: 5 } as const
@@ -129,8 +129,11 @@ export function buildTasksJson(plan: TaskPlan): { json: string; problems: string
     if (sp.endpoint.trim() && (!normalizeRunnerUrl(sp.endpoint) || !sp.endpoint.trim().startsWith('https://'))) problems.push('The miner endpoint must be an https address, or left empty to use the FLOP Chat relay.')
     if (!MODEL.test(sp.model.trim())) problems.push('Enter a model id such as qwen/qwen3-8b.')
     if (!(sp.maxFlop > 0 && sp.maxFlop <= SPEND_LIMITS.perRun)) problems.push(`Payment per run must be above 0 and at most ${SPEND_LIMITS.perRun} FLOP.`)
-    if (!(sp.dailyCapFlop >= sp.maxFlop && sp.dailyCapFlop <= SPEND_LIMITS.perDay)) problems.push(`Daily limit must be at least the payment per run and at most ${SPEND_LIMITS.perDay} FLOP.`)
-    tasks.push({ id: 'spend', type: 'spend', everyMinutes: sp.everyMinutes, ...(sp.miner.trim() ? { miner: sp.miner.trim() } : {}), ...(sp.endpoint.trim() ? { endpoint: sp.endpoint.trim() } : {}), model: sp.model.trim(), maxFlop: sp.maxFlop, dailyCapFlop: sp.dailyCapFlop })
+    const keep = sp.keepFlop ?? 0.1
+    if (sp.dailyCapFlop !== null && !(sp.dailyCapFlop >= sp.maxFlop && sp.dailyCapFlop <= SPEND_LIMITS.perDay)) problems.push(`Daily limit must be at least the payment per run and at most ${SPEND_LIMITS.perDay} FLOP, or empty for none.`)
+    if (!(keep >= 0.1)) problems.push('Keep at least 0.1 FLOP in the wallet.')
+    if (sp.dailyCapFlop === null && keep < 0.5) problems.push('With no daily limit, keep at least 0.5 FLOP in the wallet.')
+    tasks.push({ id: 'spend', type: 'spend', everyMinutes: sp.everyMinutes, ...(sp.miner.trim() ? { miner: sp.miner.trim() } : {}), ...(sp.endpoint.trim() ? { endpoint: sp.endpoint.trim() } : {}), model: sp.model.trim(), maxFlop: sp.maxFlop, ...(sp.dailyCapFlop === null ? {} : { dailyCapFlop: sp.dailyCapFlop }), ...(sp.keepFlop === undefined ? {} : { keepFlop: sp.keepFlop }) })
   }
   if (tasks.length === 0) problems.push('Turn on at least one task.')
   return { json: JSON.stringify(tasks), problems }

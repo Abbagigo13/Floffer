@@ -1,5 +1,5 @@
 import type { ChainClient, Signer } from './chain.js'
-import type { RunnerConfig, TaskConfig } from './config.js'
+import { MIN_KEEP_FLOP, type RunnerConfig, type TaskConfig } from './config.js'
 import { NETWORK, claimMessage, flopToRaw, formatFlop } from './flop.js'
 import { SpendError, type SpendFn } from './spend.js'
 
@@ -224,7 +224,7 @@ export class Runner {
     if ('error' in ready) return { ok: false, level: 'error' as Level, message: ready.error }
     const { signer } = ready
 
-    if (this.spendInflight.has(task.id)) {
+    if (this.spendInflight.size > 0) {
       return { ok: true, level: 'info' as Level, message: 'A payment is still in progress. Waiting for the miner.' }
     }
     // Never open a second channel while an earlier one still holds escrow. Refund what the chain's deadlines allow.
@@ -245,20 +245,20 @@ export class Runner {
     }
 
     const perRun = flopToRaw(task.maxFlop ?? 0)
-    const dailyCap = flopToRaw(task.dailyCapFlop ?? 0)
-    const fee = flopToRaw(0.1)
+    const dailyCap = task.dailyCapFlop === undefined ? null : flopToRaw(task.dailyCapFlop)
+    const keep = flopToRaw(Math.max(task.keepFlop ?? MIN_KEEP_FLOP, MIN_KEEP_FLOP))
     const day = new Date(this.deps.now()).toISOString().slice(0, 10)
     if (st.spentDay !== day) {
       st.spentDay = day
       st.spentRaw = '0'
     }
     const spent = BigInt(st.spentRaw ?? '0')
-    if (spent + perRun > dailyCap) {
+    if (dailyCap !== null && spent + perRun > dailyCap) {
       return { ok: true, level: 'info' as Level, message: `Daily spend limit reached (${formatFlop(spent)} of ${formatFlop(dailyCap)} FLOP committed today)` }
     }
     const balance = await this.deps.chain.freeBalance(signer.address)
-    if (balance < perRun + fee) {
-      return { ok: true, level: 'info' as Level, message: `Balance ${formatFlop(balance)} FLOP is too low to pay ${formatFlop(perRun)} plus fees, skipping` }
+    if (balance < perRun + keep) {
+      return { ok: true, level: 'info' as Level, message: `Balance ${formatFlop(balance)} FLOP is too low to pay ${formatFlop(perRun)} and still keep ${formatFlop(keep)}. Waiting for the faucet refill` }
     }
 
     // Commit the amount before the attempt so a crash mid-payment can never exceed the daily limit.

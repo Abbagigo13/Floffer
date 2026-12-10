@@ -93,8 +93,13 @@ export function waitUntilFreeMs(v: CapacityVerdict): number {
   return Math.min(MINER_COOLDOWN_MS, Math.max(30_000, ms))
 }
 
-const markCooling = (miner: string) => {
-  if ((cooldowns.get(miner) ?? 0) <= Date.now()) cooldowns.set(miner, Date.now() + MINER_COOLDOWN_MS)
+/** A capacity refusal is cheap to re-check (the pre-check is a free read), so retry soon. Anything else waits longer. */
+export function cooldownFor(message: string): number {
+  return /MinerCapacityFullyReserved|at full capacity/.test(message) ? 2 * 60_000 : MINER_COOLDOWN_MS
+}
+
+const markCooling = (miner: string, message: string) => {
+  if ((cooldowns.get(miner) ?? 0) <= Date.now()) cooldowns.set(miner, Date.now() + cooldownFor(message))
 }
 
 export function createSpender(chain: ChainClient): SpendFn {
@@ -175,7 +180,7 @@ export function createSpender(chain: ChainClient): SpendFn {
       try {
         return await payOne(sdk, args, args.miner, args.endpoint)
       } catch (e) {
-        if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) markCooling(args.miner)
+        if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) markCooling(args.miner, e.message)
         throw e
       }
     }
@@ -203,7 +208,7 @@ export function createSpender(chain: ChainClient): SpendFn {
         return await payOne(sdk, args, route.miner, forwarder.url)
       } catch (e) {
         if (e instanceof SpendError && !e.channelId && !e.uncertain && isMinerSpecific(e.message)) {
-          markCooling(route.miner)
+          markCooling(route.miner, e.message)
           last = new SpendError(`${route.miner.slice(0, 8)}…: ${e.message}`)
           continue
         }
