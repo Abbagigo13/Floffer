@@ -1,6 +1,6 @@
 import { orderCandidates, type RelayRoute } from '../server/relay'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { affordabilityProblem, classifySdkError, idToHex, isMinerSpecific } from '../server/spend'
+import { affordabilityProblem, classifySdkError, cooldownFor, idToHex, isMinerSpecific } from '../server/spend'
 import { RELAY_ORIGIN, listRoutes, pickRoute, startForwarder, type Forwarder } from '../server/relay'
 
 const MINER = '5EcftwcUExTmYBB7F7JF2tqiTXhaxmcq6HKogjMRd42S5cvx'
@@ -167,5 +167,18 @@ describe('picking a relay miner', () => {
     expect(isMinerSpecific('computeChannel.MinerCapacityFullyReserved: D-0542: the miner\'s live capacity')).toBe(true)
     expect(isMinerSpecific('Opening a payment channel costs about 2 FLOP in network fees right now')).toBe(false)
     expect(isMinerSpecific('This signer cannot send transactions')).toBe(false)
+  })
+})
+
+describe('how long to leave a miner alone', () => {
+  test('capacity refusals are rechecked soon, missing offers a little later, anything else after half an hour', () => {
+    expect(cooldownFor('Miner 5EyJ7VAw… is at full capacity (1 of 1 reserved). Nothing was submitted')).toBe(2 * 60_000)
+    expect(cooldownFor("computeChannel.MinerCapacityFullyReserved: D-0542: the miner's live capacity")).toBe(2 * 60_000)
+    expect(cooldownFor('no live signed offer matches the miner, model, escrow and duration; No channel was submitted')).toBe(5 * 60_000)
+    expect(cooldownFor('something else')).toBe(30 * 60_000)
+  })
+
+  test('a miner without a live offer is a miner-specific failure, so the runner moves on without opening anything', () => {
+    expect(isMinerSpecific('no live signed offer matches the miner, model, escrow and duration; No channel was submitted')).toBe(true)
   })
 })

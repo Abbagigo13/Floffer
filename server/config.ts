@@ -17,6 +17,8 @@ export interface TaskConfig {
   maxFlop?: number
   /** spend: ceiling on FLOP committed per UTC day. Leave it out for no daily ceiling (then `keepFlop` is the only limit). */
   dailyCapFlop?: number
+  /** spend: `offer` (default) opens only against a live signed offer; `force` asks the miner to acknowledge; `auto` tries offers then force. */
+  via?: 'auto' | 'offer' | 'force'
   /** spend: never pay if the wallet would drop below this many FLOP. Spending resumes when the faucet refills it. */
   keepFlop?: number
 }
@@ -94,6 +96,8 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
       // Neither given: the old default of twice the payment. A reserve alone (no daily limit) is a deliberate choice.
       const dailyCapFlop = capGiven ? Number(t.dailyCapFlop) : keepGiven ? undefined : maxFlop * 2
       const keepFlop = keepGiven ? Number(t.keepFlop) : 0.1
+      const via = t.via === undefined ? undefined : t.via
+      if (via !== undefined && via !== 'auto' && via !== 'offer' && via !== 'force') return void errors.push(`${label}: via must be offer, force or auto`)
       // Without an endpoint the runner can pick a live miner from FLOP Chat's relay by itself, so the miner is optional there.
       if ((endpoint || miner) && !SS58.test(miner)) return void errors.push(`${label}: miner must be a FLOP address (leave it out to let the runner pick a live miner)`)
       if (endpoint && !isAllowedWebhook(endpoint)) return void errors.push(`${label}: endpoint must be the miner's https address (or leave it out to use the FLOP Chat relay)`)
@@ -104,7 +108,7 @@ export function parseTasks(raw: string | undefined): { tasks: TaskConfig[]; erro
       if (!(Number.isFinite(keepFlop) && keepFlop >= MIN_KEEP_FLOP && keepFlop <= 1_000_000)) return void errors.push(`${label}: keepFlop must be at least ${MIN_KEEP_FLOP}`)
       // Without a daily ceiling the wallet reserve is the only brake, so it has to be a real one.
       if (dailyCapFlop === undefined && keepFlop < 0.5) return void errors.push(`${label}: with no dailyCapFlop, set keepFlop to at least 0.5 so the wallet is never emptied`)
-      tasks.push({ id, type, everyMinutes: every, miner, endpoint, model, prompt, maxFlop, ...(dailyCapFlop === undefined ? {} : { dailyCapFlop }), keepFlop })
+      tasks.push({ id, type, everyMinutes: every, miner, endpoint, model, prompt, maxFlop, ...(dailyCapFlop === undefined ? {} : { dailyCapFlop }), keepFlop, ...(via ? { via } : {}) })
     } else {
       const url = typeof t.url === 'string' ? t.url : ''
       if (!isAllowedWebhook(url)) return void errors.push(`${label}: url must be https (no credentials in the URL)`)

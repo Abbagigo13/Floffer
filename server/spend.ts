@@ -12,6 +12,8 @@ export interface SpendArgs {
   prompt: string
   /** Escrow in raw 18-decimal units. The miner is paid all of it on cooperative settlement. */
   maxFlopRaw: bigint
+  /** How to open the channel. `offer` (default) needs a live signed offer from the miner: instant, nothing to wait for. `force` asks the miner to acknowledge, which many do not. */
+  via?: 'auto' | 'offer' | 'force'
 }
 
 export interface SpendOutcome {
@@ -95,7 +97,10 @@ export function waitUntilFreeMs(v: CapacityVerdict): number {
 
 /** A capacity refusal is cheap to re-check (the pre-check is a free read), so retry soon. Anything else waits longer. */
 export function cooldownFor(message: string): number {
-  return /MinerCapacityFullyReserved|at full capacity/.test(message) ? 2 * 60_000 : MINER_COOLDOWN_MS
+  if (/MinerCapacityFullyReserved|at full capacity/.test(message)) return 2 * 60_000
+  // Offers come and go as miners republish them, so look again soon.
+  if (/no live signed offer/.test(message)) return 5 * 60_000
+  return MINER_COOLDOWN_MS
 }
 
 const markCooling = (miner: string, message: string) => {
@@ -149,7 +154,7 @@ export function createSpender(chain: ChainClient): SpendFn {
           },
           maxFlop: args.maxFlopRaw,
           maxTokens: 64,
-          via: 'auto',
+          via: args.via ?? 'offer',
         }),
         timeout,
       ])
