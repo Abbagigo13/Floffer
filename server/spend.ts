@@ -90,6 +90,8 @@ export function isMinerSpecific(message: string): boolean {
 /** Miners that just refused, remembered for a while. Lives as long as the runner process. */
 const cooldowns = new Map<string, number>()
 const MAX_ATTEMPTS = 4
+/** A miner that opened a channel and then never finished it. Its slot stays reserved for a while anyway. */
+const SILENT_MINER_MS = 2 * 3_600_000
 /** Looking at a full or offer-less miner is a few free reads, so the catalog route can afford to look at more of them per run. */
 const CATALOG_ATTEMPTS = 8
 
@@ -165,8 +167,13 @@ export function createSpender(chain: ChainClient): SpendFn {
       ])
       return { channelId: idToHex(result.channelId), turns: result.receipts.length }
     } catch (e) {
-      if (e instanceof SpendError) throw e
+      if (e instanceof SpendError) {
+        // A payment that did not finish cleanly: leave that miner alone for a good while.
+        if (e.uncertain || e.channelId) cooldowns.set(miner, Date.now() + SILENT_MINER_MS)
+        throw e
+      }
       const c = classifySdkError(e)
+      if (c.uncertain || c.channelId) cooldowns.set(miner, Date.now() + SILENT_MINER_MS)
       throw new SpendError(c.message, c.channelId, c.uncertain)
     } finally {
       clearTimeout(timer)

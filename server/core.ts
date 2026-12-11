@@ -69,6 +69,9 @@ export interface TaskResult {
 
 const MAX_LOG = 60
 const FAUCET_COOLDOWN_MS = 24 * 3_600_000
+/** Channels that may be open at the same time. A silent miner holds its slot until the chain's deadline. */
+export const MAX_OPEN_CHANNELS = 3
+const RECOVER_EVERY_MS = 2 * 60_000
 const WEBHOOK_TIMEOUT_MS = 10_000
 
 /** Wait before retrying a busy faucet: 1, 2, 4, 8, 16 minutes, then every 30. Keeps a long outage from becoming a hammer. */
@@ -156,7 +159,9 @@ export class Runner {
     return results
   }
 
-  private spendInflight = new Set<string>()
+  /** Payments still being waited on, by task, with the escrow each may already have taken out of the wallet. */
+  private spendInflight = new Map<string, bigint>()
+  private lastRecoverAt = 0
 
   private async requireReady(): Promise<{ signer: Signer } | { error: string }> {
     const genesis = await this.deps.chain.genesisHash()
@@ -285,22 +290,26 @@ export class Runner {
     if ('error' in ready) return { ok: false, level: 'error' as Level, message: ready.error }
     const { signer } = ready
 
-    if (this.spendInflight.size > 0) {
+    if (this.spendInflight.has(task.id)) {
       return { ok: true, level: 'info' as Level, message: 'A payment is still in progress. Waiting for the miner.' }
     }
-    // Never open a second channel while an earlier one still holds escrow. Refund what the chain's deadlines allow.
+    // A few channels may be open at once (one silent miner must not stop the rest), but never a pile of them.
+    // Refund what the chain's deadlines allow, at most every couple of minutes.
     if (this.deps.channels) {
       const count = async () => this.deps.channels!.open(signer).catch(() => 0)
       let open = await count()
-      if (open > 0) {
+      let refunded = 0
+      if (open > 0 && this.deps.now() - this.lastRecoverAt >= RECOVER_EVERY_MS) {
+        this.lastRecoverAt = this.deps.now()
         const r = await this.deps.channels.recover(signer).catch(() => ({ refunded: 0, failed: 0 }))
-        open = r.refunded > 0 ? await count() : open
-        if (open > 0) {
-          return {
-            ok: true,
-            level: 'info' as Level,
-            message: `${open} earlier payment channel${open === 1 ? ' is' : 's are'} still open or waiting to refund${r.refunded ? ` (${r.refunded} refund sent)` : ''}, so no new payment was started`,
-          }
+        refunded = r.refunded
+        if (refunded > 0) open = await count()
+      }
+      if (open >= MAX_OPEN_CHANNELS) {
+        return {
+          ok: true,
+          level: 'info' as Level,
+          message: `${open} earlier payment channels are still open or waiting to refund${refunded ? ` (${refunded} refund sent)` : ''}, so no new payment was started`,
         }
       }
     }
@@ -317,7 +326,10 @@ export class Runner {
     if (dailyCap !== null && spent + perRun > dailyCap) {
       return { ok: true, level: 'info' as Level, message: `Daily spend limit reached (${formatFlop(spent)} of ${formatFlop(dailyCap)} FLOP committed today)` }
     }
-    const balance = await this.deps.chain.freeBalance(signer.address)
+    // Payments that are still opening may not have left the wallet yet, so count what they could take.
+    let others = 0n
+    for (const [id, raw] of this.spendInflight) if (id !== task.id) others += raw
+    const balance = (await this.deps.chain.freeBalance(signer.address)) - others
     if (balance < perRun + keep) {
       return { ok: true, level: 'info' as Level, message: `Balance ${formatFlop(balance)} FLOP is too low to pay ${formatFlop(perRun)} and still keep ${formatFlop(keep)}. Waiting for the faucet refill` }
     }
@@ -357,7 +369,7 @@ export class Runner {
     clearTimeout(timer)
     if (first !== pending) return first
 
-    this.spendInflight.add(task.id)
+    this.spendInflight.set(task.id, perRun)
     void settled.then((outcome) => {
       this.spendInflight.delete(task.id)
       st.lastRunAt = this.deps.now()

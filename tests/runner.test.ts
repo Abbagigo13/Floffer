@@ -467,7 +467,7 @@ describe('spend task: earlier channels and slow payments', () => {
 
   test('does not open a new channel while an earlier one still holds escrow', async () => {
     let calls = 0
-    const channels = { open: () => Promise.resolve(1), recover: () => Promise.resolve({ refunded: 0, failed: 0 }) }
+    const channels = { open: () => Promise.resolve(3), recover: () => Promise.resolve({ refunded: 0, failed: 0 }) }
     const h = harness({ tasks: spendTask(), balance: 5n * ONE, channels, spend: (a) => (calls++, ok(a)) })
     const r = (await h.runner.tick())[0]
     expect(calls).toBe(0)
@@ -607,5 +607,38 @@ describe('claim task: the faucet\'s queued (async) lane', () => {
     const sent = bodies(h.calls)
     expect(sent).toHaveLength(2)
     expect(sent[1].nonce).toBe(sent[0].nonce)
+  })
+})
+
+describe('spend tasks: one slow miner does not stop the others', () => {
+  const ok = (a: { maxFlopRaw: bigint }) => Promise.resolve({ channelId: '0xabcdef0123456789abcd', turns: 1, paid: a.maxFlopRaw })
+  const two = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify(['a', 'b'].map((id) => ({ id, type: 'spend', everyMinutes: 1, miner: MINER, endpoint: 'https://miner.example', model: 'qwen/qwen3-8b', maxFlop: 0.5, keepFlop: 1, ...extra })))
+
+  test('one earlier open channel does not block a new payment, three do', async () => {
+    let calls = 0
+    const one = harness({ tasks: spendTask({ dailyCapFlop: undefined, keepFlop: 1 }), balance: 5n * ONE, channels: { open: () => Promise.resolve(1), recover: () => Promise.resolve({ refunded: 0, failed: 0 }) }, spend: (a) => (calls++, ok(a)) })
+    expect((await one.runner.tick())[0].message).toContain('Paid')
+    const three = harness({ tasks: spendTask({ dailyCapFlop: undefined, keepFlop: 1 }), balance: 5n * ONE, channels: { open: () => Promise.resolve(3), recover: () => Promise.resolve({ refunded: 0, failed: 0 }) }, spend: (a) => (calls++, ok(a)) })
+    expect((await three.runner.tick())[0].message).toContain('3 earlier payment channels')
+    expect(calls).toBe(1)
+  })
+
+  test('a payment still waiting on its miner does not hold up the next task', async () => {
+    let n = 0
+    const h = harness({ tasks: two(), balance: 6n * ONE, spendGraceMs: 5, spend: (a) => (++n === 1 ? new Promise(() => {}) : ok(a)) })
+    const [first, second] = await h.runner.tick()
+    expect(first.message).toContain('Payment started')
+    expect(second.message).toContain('Paid')
+  })
+
+  test('escrow that may still be leaving the wallet counts against the reserve', async () => {
+    let n = 0
+    // 1.6 FLOP, keep 1, pay 0.5: the first is allowed (needs 1.5), the second would need 2.0 once the first is counted.
+    const h = harness({ tasks: two(), balance: 16n * ONE / 10n, spendGraceMs: 5, spend: (a) => (++n === 1 ? new Promise(() => {}) : ok(a)) })
+    const [first, second] = await h.runner.tick()
+    expect(first.message).toContain('Payment started')
+    expect(second.message).toContain('too low')
+    expect(n).toBe(1)
   })
 })
