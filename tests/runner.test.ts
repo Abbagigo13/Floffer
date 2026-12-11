@@ -70,6 +70,8 @@ interface Net {
   limits?: unknown
   claim?: { status: number; body?: unknown; headers?: Record<string, string>; throws?: boolean }
   webhook?: { status: number; throws?: boolean }
+  /** What the queued-claim status poll answers. May change between polls. */
+  claimStatus?: () => { status: number; body?: unknown; headers?: Record<string, string>; throws?: boolean }
 }
 
 function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic?: string | null; tasks?: Parameters<typeof loadConfig>[0]['RUNNER_TASKS']; spend?: SpendFn; channels?: Deps['channels']; spendGraceMs?: number; balanceFn?: () => bigint } = {}) {
@@ -96,6 +98,11 @@ function harness(opts: { net?: Net; balance?: bigint; genesis?: string; mnemonic
     const json = (b: unknown, status = 200, headers: Record<string, string> = {}) => Promise.resolve(new Response(JSON.stringify(b), { status, headers }))
     if (url.endsWith('/chain')) return json(net.faucetChain)
     if (url.endsWith('/limits')) return json(net.limits)
+    if (url.endsWith('/agent-claims/status')) {
+      const r = net.claimStatus?.() ?? { status: 404 }
+      if (r.throws) return Promise.reject(new Error('offline'))
+      return json(r.body ?? {}, r.status, r.headers)
+    }
     if (url.endsWith('/agent-claims')) {
       if (net.claim?.throws) return Promise.reject(new Error('offline'))
       return json(net.claim?.body ?? {}, net.claim?.status, net.claim?.headers)
@@ -538,5 +545,67 @@ describe('spend task: keep a reserve instead of a daily limit', () => {
     expect(balance).toBe(1n * ONE)
     expect(msgs.at(-1)).toContain('still keep 1')
     expect(msgs.at(-1)).toContain('faucet refill')
+  })
+})
+
+describe('claim task: the faucet\'s queued (async) lane', () => {
+  const asyncChain = { network: 'testnet', genesisHash: NETWORK.genesisHash, asyncClaims: true }
+  const bodies = (calls: Array<{ url: string; init?: RequestInit }>) => calls.filter((c) => c.url.endsWith('/agent-claims')).map((c) => JSON.parse(String(c.init?.body)) as Record<string, unknown>)
+
+  test('sends async: true only when the faucet advertises it', async () => {
+    const on = harness({ tasks: claimOnly, net: { faucetChain: asyncChain, claim: { status: 503 } } })
+    await on.runner.tick()
+    expect(bodies(on.calls)[0].async).toBe(true)
+    const off = harness({ tasks: claimOnly, net: { claim: { status: 503 } } })
+    await off.runner.tick()
+    expect(bodies(off.calls)[0].async).toBeUndefined()
+  })
+
+  test('a queued request is polled with its receipt, not re-sent, and succeeds when sent', async () => {
+    let answers = [{ status: 202, headers: { 'Retry-After': '10' } }, { status: 200, body: { status: 'included', txHash: '0xabcdef1234567890' } }]
+    const h = harness({ tasks: claimOnly, net: { faucetChain: asyncChain, claim: { status: 202, body: { status: 'pending', receipt: 'rcpt-secret-token' }, headers: { 'Retry-After': '15' } }, claimStatus: () => answers.shift() ?? { status: 200, body: { status: 'included' } } } })
+    const first = (await h.runner.tick())[0]
+    expect(first.message).toContain('queued')
+
+    h.advance(16_000)
+    expect((await h.runner.tick())[0].message).toContain('still queued')
+    h.advance(11_000)
+    const done = (await h.runner.tick())[0]
+    expect(done.ok).toBe(true)
+    expect(done.message).toContain('included')
+
+    // One POST only, and every poll carried the receipt as a bearer token.
+    expect(bodies(h.calls)).toHaveLength(1)
+    const polls = h.calls.filter((c) => c.url.endsWith('/agent-claims/status'))
+    expect(polls).toHaveLength(2)
+    expect((polls[0].init?.headers as Record<string, string>).Authorization).toBe('Bearer rcpt-secret-token')
+
+    // Then the normal 24 hour wait, and the receipt is never shown.
+    h.advance(11 * 60_000)
+    expect((await h.runner.tick())[0].message).toContain('Waiting for the faucet window')
+    const status = JSON.stringify(await h.runner.status())
+    expect(status).not.toContain('rcpt-secret-token')
+  })
+
+  test('a failed transfer is final: the next request uses a new nonce', async () => {
+    const h = harness({ tasks: claimOnly, net: { faucetChain: asyncChain, claim: { status: 202, body: { receipt: 'r1' }, headers: { 'Retry-After': '5' } }, claimStatus: () => ({ status: 502, body: { reason: 'transfer_failed' } }) } })
+    await h.runner.tick()
+    h.advance(6_000)
+    expect((await h.runner.tick())[0].message).toContain('transfer_failed')
+    h.advance(70_000)
+    await h.runner.tick()
+    const sent = bodies(h.calls)
+    expect(sent).toHaveLength(2)
+    expect(sent[1].nonce).not.toBe(sent[0].nonce)
+  })
+
+  test('an expired receipt repeats the same request with the same nonce', async () => {
+    const h = harness({ tasks: claimOnly, net: { faucetChain: asyncChain, claim: { status: 202, body: { receipt: 'old' }, headers: { 'Retry-After': '5' } }, claimStatus: () => ({ status: 404 }) } })
+    await h.runner.tick()
+    h.advance(6_000)
+    await h.runner.tick()
+    const sent = bodies(h.calls)
+    expect(sent).toHaveLength(2)
+    expect(sent[1].nonce).toBe(sent[0].nonce)
   })
 })

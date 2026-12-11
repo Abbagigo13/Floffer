@@ -21,6 +21,8 @@ export interface TaskState {
   nextClaimAt?: number
   /** claim: nonce of a request that has not reached a final result. */
   pendingNonce?: string
+  /** claim: token for a queued (async) request. A secret for that one request, so it is never logged or exposed by the status endpoint. */
+  receipt?: string
   /** claim: consecutive busy/unreachable answers, used for backoff. */
   retryCount?: number
   /** spend: FLOP committed today (raw units, string) and the UTC day it belongs to. */
@@ -72,6 +74,13 @@ const WEBHOOK_TIMEOUT_MS = 10_000
 /** Wait before retrying a busy faucet: 1, 2, 4, 8, 16 minutes, then every 30. Keeps a long outage from becoming a hammer. */
 export function backoffSeconds(attempt: number): number {
   return Math.min(60 * 2 ** Math.max(0, attempt), 1800)
+}
+
+/** The wait a faucet answer asks for, from the body or the Retry-After header. */
+export function retryAfterSeconds(res: Response, body: Record<string, unknown> | null): number | undefined {
+  if (typeof body?.retryAfterSeconds === 'number' && body.retryAfterSeconds > 0) return body.retryAfterSeconds
+  const header = Number(res.headers.get('Retry-After'))
+  return Number.isFinite(header) && header > 0 ? header : undefined
 }
 
 export class MemoryStore implements StateStore {
@@ -127,7 +136,7 @@ export class Runner {
       const now = this.deps.now()
       // A claim that hit a faucet outage (5xx) or a network error keeps its nonce and is retried as soon as its short
       // wait is over, instead of waiting for the full interval.
-      const retryDue = task.type === 'claim' && !!st.pendingNonce && st.nextClaimAt !== undefined && now >= st.nextClaimAt
+      const retryDue = task.type === 'claim' && (!!st.pendingNonce || (st.retryCount ?? 0) > 0) && st.nextClaimAt !== undefined && now >= st.nextClaimAt
       const due = force || retryDue || st.lastRunAt === undefined || now - st.lastRunAt >= task.everyMinutes * 60_000
       if (!due) continue
       let outcome: { ok: boolean; level: Level; message: string }
@@ -158,6 +167,44 @@ export class Runner {
     return { signer }
   }
 
+  /** Result of a queued faucet request. Returns null when the receipt is no longer usable, so the caller sends the request again. */
+  private async pollClaim(st: TaskState, now: number): Promise<{ ok: boolean; level: Level; message: string } | null> {
+    let res: Response
+    try {
+      res = await this.deps.fetch(`${NETWORK.faucet}/v1/testnet/agent-claims/status`, { headers: { Authorization: `Bearer ${st.receipt}` } })
+    } catch {
+      st.nextClaimAt = now + 20_000
+      return { ok: false, level: 'warn' as Level, message: 'Could not reach the faucet to check the queued grant, will check again' }
+    }
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    if (res.status === 200 && (body?.status === 'included' || body?.status === 'finalized')) {
+      st.receipt = undefined
+      st.pendingNonce = undefined
+      st.retryCount = 0
+      st.nextClaimAt = now + FAUCET_COOLDOWN_MS
+      return { ok: true, level: 'ok' as Level, message: `Faucet grant ${String(body.status)}${typeof body.txHash === 'string' ? ` (tx ${body.txHash.slice(0, 10)}…)` : ''}` }
+    }
+    if (res.status === 202 || (res.status === 200 && body?.status === 'pending')) {
+      st.nextClaimAt = now + Math.min(Math.max(retryAfterSeconds(res, body) ?? 15, 5), 300) * 1000
+      return { ok: true, level: 'info' as Level, message: 'Faucet grant is still queued' }
+    }
+    if (res.status === 502) {
+      // transfer_failed is final and unpaid: the next request needs a higher nonce.
+      st.receipt = undefined
+      st.pendingNonce = undefined
+      st.retryCount = 1 // ask again as soon as the wait is over, not at the next full interval
+      st.nextClaimAt = now + Math.min(Math.max(retryAfterSeconds(res, body) ?? 60, 30), 3600) * 1000
+      return { ok: false, level: 'warn' as Level, message: 'Faucet could not send the grant (transfer_failed), will ask again with a new request' }
+    }
+    if (res.status >= 500 || res.status === 429) {
+      st.nextClaimAt = now + Math.min(Math.max(retryAfterSeconds(res, body) ?? 30, 10), 300) * 1000
+      return { ok: false, level: 'warn' as Level, message: `Faucet is busy (${res.status}), will check the queued grant again` }
+    }
+    // Expired or unknown receipt: repeat the same request (same nonce) to learn its outcome.
+    st.receipt = undefined
+    return null
+  }
+
   private async runClaim(task: TaskConfig, st: TaskState) {
     const now = this.deps.now()
     if (st.nextClaimAt && now < st.nextClaimAt) {
@@ -167,8 +214,14 @@ export class Runner {
     if ('error' in ready) return { ok: false, level: 'error' as Level, message: ready.error }
     const { signer } = ready
 
+    // A request the faucet already queued: ask how it went instead of sending a new one.
+    if (st.receipt) {
+      const polled = await this.pollClaim(st, now)
+      if (polled) return polled
+    }
+
     const [chainRes, limitsRes] = await Promise.all([this.deps.fetch(`${NETWORK.faucet}/chain`), this.deps.fetch(`${NETWORK.faucet}/limits`)])
-    const faucetChain = (await chainRes.json().catch(() => null)) as { network?: string; genesisHash?: string } | null
+    const faucetChain = (await chainRes.json().catch(() => null)) as { network?: string; genesisHash?: string; asyncClaims?: boolean } | null
     if (faucetChain?.genesisHash !== NETWORK.genesisHash || faucetChain.network !== 'testnet') {
       st.nextClaimAt = now + 3_600_000
       return { ok: false, level: 'error' as Level, message: 'Faucet reports a different chain. Claim blocked.' }
@@ -192,7 +245,7 @@ export class Runner {
       res = await this.deps.fetch(`${NETWORK.faucet}/v1/testnet/agent-claims`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ address: signer.address, nonce, signature }),
+        body: JSON.stringify({ address: signer.address, nonce, signature, ...(faucetChain.asyncClaims === true ? { async: true } : {}) }),
       })
     } catch {
       // Not final: keep the nonce so a retry cannot pay twice.
@@ -202,14 +255,22 @@ export class Runner {
       return { ok: false, level: 'warn' as Level, message: 'Could not reach the faucet, will retry with the same request' }
     }
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    // 202: the faucet reserved the grant and queued it. Keep the receipt and the nonce, and come back for the result.
+    if (res.status === 202 && typeof body?.receipt === 'string' && body.receipt.length > 0) {
+      const wait = retryAfterSeconds(res, body) ?? 20
+      st.receipt = body.receipt
+      st.pendingNonce = nonce
+      st.retryCount = 0
+      st.nextClaimAt = now + Math.min(Math.max(wait, 5), 300) * 1000
+      return { ok: true, level: 'info' as Level, message: 'Faucet queued the request. Waiting for the grant to be sent' }
+    }
     if (res.ok) {
       st.pendingNonce = undefined
       st.retryCount = 0
       st.nextClaimAt = now + (limits?.faucet?.agent?.cooldownSeconds ?? FAUCET_COOLDOWN_MS / 1000) * 1000
       return { ok: true, level: 'ok' as Level, message: `Faucet grant requested${typeof body?.txHash === 'string' ? ` (tx ${body.txHash.slice(0, 10)}…)` : ''}` }
     }
-    const retryHeader = Number(res.headers.get('Retry-After'))
-    const retry = typeof body?.retryAfterSeconds === 'number' ? body.retryAfterSeconds : Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : undefined
+    const retry = retryAfterSeconds(res, body)
     const retrySame = res.status >= 500
     st.pendingNonce = retrySame ? nonce : undefined
     st.nextClaimAt = now + (retry ?? (retrySame ? backoffSeconds(st.retryCount ?? 0) : 3600)) * 1000

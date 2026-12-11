@@ -61,7 +61,7 @@ export function FaucetCard({ faucet }: { faucet: FaucetState }) {
 
       {f?.agent?.minimumRefillSpendFlop ? (
         <p className="mt-3 text-xs text-pretty" style={{ color: 'var(--muted)' }}>
-          The first grant is {f.agent.grantFlop ?? 1} FLOP. The {f.agent.refillFlop ?? 10} FLOP refill is paid only after your wallet has spent at least {f.agent.minimumRefillSpendFlop} FLOP on inference.
+          The first grant is {f.agent.grantFlop ?? 1} FLOP. A refill is paid only after your wallet has spent at least {f.agent.minimumRefillSpendFlop} FLOP on inference.{f.agent.refillSpendMultiplier ? ` It is ${f.agent.refillSpendMultiplier}x what you spent on finalized inference since the last grant, at least ${f.agent.refillFlop ?? 10} FLOP and up to ${(f.agent.rolling24HourCapFlop ?? 0).toLocaleString('en-US')} FLOP per 24 hours.` : ''}
           {f.agent.chatStarter?.available ? (
             <>
               {' '}If the API queue is busy, FLOP Chat has its own starter pool behind a quick human check:{' '}
