@@ -18,7 +18,6 @@ export interface FaucetLimits {
       /** Inference spend (FLOP) a wallet must show before the 10 FLOP refill is paid. */
       minimumRefillSpendFlop?: string
       refillSpendMultiplier?: number
-      rolling24HourCapFlop?: number
       chatStarter?: { available?: boolean }
     }
   }
